@@ -114,6 +114,8 @@ A duração e a janela vêm do perfil da medicação escolhida. Se você quiser 
 | `windowStart` | `"07:30"` | Força o início da janela da dose |
 | `windowEnd` | `"11:30"` | Força o fim da janela da dose |
 
+Essas três chaves são globais: valem para a medicação ativa e continuam valendo quando você troca de perfil. Se você configurou alguma delas na versão antiga e quer que a duração/janela do menu volte a mandar, apague a chave do `shell.json`.
+
 Para editar os perfis de verdade (duração e janela por medicação), o lugar é a lista `MEDICATIONS` no começo de `Doses.js`.
 
 ---
