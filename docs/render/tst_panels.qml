@@ -31,23 +31,32 @@ Rectangle {
     property double now: new Date(2026, 9, 14, 11, 30).getTime()
     property var store: Doses.emptyStore()
     readonly property int dayStartHour: 4
-    readonly property real durationHours: 10
-    readonly property int windowStart: 480
-    readonly property int windowEnd: 780
-    readonly property string windowLabel: "08:00–13:00"
+    readonly property string medicationId: store.medication
+    readonly property var medicationProfile: Doses.medication(medicationId)
+    readonly property var todayDoses: Doses.dosesForDay(store.doses, now, dayStartHour)
+    readonly property var todayDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
+    readonly property int todayDoseCount: todayDoses.length
+    readonly property bool takenToday: todayDose !== null
+    readonly property real durationOverride: 0
+    readonly property real activeMedDurationHours: medicationProfile.durationHours
+    readonly property real durationHours: todayDose ? Doses.doseDurationHours(todayDose, 0) : activeMedDurationHours
+    readonly property int windowStart: medicationProfile.windowStart
+    readonly property int windowEnd: medicationProfile.windowEnd
+    readonly property string windowLabel: Doses.minutesLabel(windowStart) + "–" + Doses.minutesLabel(windowEnd)
     readonly property string windowPhase: Doses.windowPhase(now, windowStart, windowEnd, dayStartHour)
     readonly property int minutesToWindowEnd: Doses.minutesUntil(now, windowEnd, dayStartHour)
-    readonly property var todayDose: Doses.todayDose(store.doses, now, dayStartHour)
-    readonly property bool takenInWindow: true
-    readonly property var effect: todayDose ? Doses.effect(todayDose.at, now, durationHours) : null
+    readonly property bool takenInWindow: takenToday && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
+    readonly property var effect: todayDose ? Doses.doseEffect(todayDose, now, 0) : null
     readonly property string todayKey: Doses.dayKey(now, dayStartHour)
-    readonly property string todayExcuse: !todayDose && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
+    readonly property string todayExcuse: !takenToday && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
     readonly property bool overdue: false
     readonly property color popColor: "#7e9cd8"
-    readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused)
+    readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused, medicationId)
     function take(m) {}
     function shift(d) {}
     function undo() {}
+    function removeDose(at) {}
+    function chooseMedication(id) { store = Doses.withMedication(store, id) }
     function excuse(day, reason) {}
     function removeExcuse(day) {}
   }
@@ -89,6 +98,15 @@ Rectangle {
 
       host.store = Doses.parse(JSON.stringify({ doses: history, excused: { "2026-10-08": "sick", "2026-10-09": "sick", "2026-09-27": "pause", "2026-10-14": "sick" } }))
       shot("painel-doente")
+
+      // Ritalina com duas doses no dia: menu, lista de doses e próxima dose.
+      host.now = new Date(2026, 9, 14, 14, 0).getTime()
+      var ritalina = history.concat([
+        { at: new Date(2026, 9, 14, 8, 10).getTime(), med: "ritalina" },
+        { at: new Date(2026, 9, 14, 12, 30).getTime(), med: "ritalina" }
+      ])
+      host.store = Doses.parse(JSON.stringify({ medication: "ritalina", doses: ritalina, excused: excused }))
+      shot("painel-ritalina")
     }
   }
 }

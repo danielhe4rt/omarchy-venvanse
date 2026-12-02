@@ -7,6 +7,52 @@ var MAX_DOSES = 5000
 var MAX_REASON_LENGTH = 40
 var EARLIEST_DOSE = Date.UTC(2000, 0, 1)
 var LATEST_DOSE = Date.UTC(2100, 0, 1)
+var STORE_VERSION = 2
+var DOSE_GUARD = 5 * MINUTE
+var DEFAULT_MEDICATION = "venvanse"
+
+// Medication profiles. The duration is a rough estimate used to draw the
+// curve; it is not a measurement and it changes from person to person.
+// `dosesPerDay` is the usual number of doses and doubles as the soft limit the
+// panel shows. Everything can be overridden in shell.json.
+var MEDICATIONS = [
+  {
+    id: "venvanse",
+    label: "Venvanse",
+    substance: "Lisdexanfetamina",
+    durationHours: 10,
+    windowStart: 8 * 60,
+    windowEnd: 13 * 60,
+    dosesPerDay: 1
+  },
+  {
+    id: "concerta",
+    label: "Concerta",
+    substance: "Metilfenidato OROS",
+    durationHours: 12,
+    windowStart: 7 * 60,
+    windowEnd: 11 * 60,
+    dosesPerDay: 1
+  },
+  {
+    id: "ritalina",
+    label: "Ritalina",
+    substance: "Metilfenidato",
+    durationHours: 4,
+    windowStart: 7 * 60,
+    windowEnd: 16 * 60,
+    dosesPerDay: 3
+  },
+  {
+    id: "ritalina-la",
+    label: "Ritalina LA",
+    substance: "Metilfenidato LA",
+    durationHours: 8,
+    windowStart: 8 * 60,
+    windowEnd: 12 * 60,
+    dosesPerDay: 1
+  }
+]
 
 // Bateman curve for lisdexamfetamine at the 10 h reference: absorption 0.6/h,
 // elimination 0.1/h. The peak lands near 3.6 h. The effect ends where the
@@ -27,8 +73,52 @@ function pad(n) {
   return (n < 10 ? "0" : "") + n
 }
 
+// ---- Medications.
+
+function isMedication(id) {
+  for (var i = 0; i < MEDICATIONS.length; i++) {
+    if (MEDICATIONS[i].id === id) return true
+  }
+  return false
+}
+
+function medication(id) {
+  for (var i = 0; i < MEDICATIONS.length; i++) {
+    if (MEDICATIONS[i].id === id) return MEDICATIONS[i]
+  }
+  return MEDICATIONS[0]
+}
+
+function doseMedication(dose) {
+  return isMedication(dose && dose.med) ? dose.med : DEFAULT_MEDICATION
+}
+
+function medicationOptions() {
+  var options = []
+  for (var i = 0; i < MEDICATIONS.length; i++) {
+    options.push({ value: MEDICATIONS[i].id, label: MEDICATIONS[i].label })
+  }
+  return options
+}
+
+function medicationSummary(id) {
+  var m = medication(id)
+  var doses = m.dosesPerDay === 1 ? "1 dose/dia" : "até " + m.dosesPerDay + " doses/dia"
+  return m.substance + " · ~" + m.durationHours + " h de efeito · " + doses
+}
+
+// ---- Store.
+
 function emptyStore() {
-  return { valid: true, doses: [], excused: {}, remindedOn: "", lastCallOn: "", endNotifiedOn: "" }
+  return {
+    valid: true,
+    medication: DEFAULT_MEDICATION,
+    doses: [],
+    excused: {},
+    remindedOn: "",
+    lastCallOn: "",
+    endNotifiedAt: 0
+  }
 }
 
 function isDayKey(value) {
@@ -61,11 +151,17 @@ function parse(text) {
     return wrongShape
   }
 
+  // Old files have no medication field. They default to Venvanse, which was
+  // the only medication the plugin knew about.
+  var medicationId = isMedication(raw.medication) ? raw.medication : DEFAULT_MEDICATION
+
   var list = Array.isArray(raw.doses) ? raw.doses : []
   var doses = []
   for (var i = 0; i < list.length; i++) {
     var at = Number(list[i] && list[i].at)
-    if (isFinite(at) && at > EARLIEST_DOSE && at < LATEST_DOSE) doses.push({ at: Math.round(at) })
+    if (!isFinite(at) || at <= EARLIEST_DOSE || at >= LATEST_DOSE) continue
+    var med = isMedication(list[i] && list[i].med) ? list[i].med : medicationId
+    doses.push({ at: Math.round(at), med: med })
   }
   doses.sort(function (a, b) { return a.at - b.at })
   if (doses.length > MAX_DOSES) doses = doses.slice(doses.length - MAX_DOSES)
@@ -77,24 +173,29 @@ function parse(text) {
     if (isCalendarDay(day) && reason !== "") excused[day] = reason
   }
 
+  var endNotifiedAt = Number(raw.endNotifiedAt)
+  if (!isFinite(endNotifiedAt) || endNotifiedAt <= EARLIEST_DOSE || endNotifiedAt >= LATEST_DOSE) endNotifiedAt = 0
+
   return {
     valid: true,
+    medication: medicationId,
     doses: doses,
     excused: excused,
     remindedOn: isDayKey(raw.remindedOn) ? raw.remindedOn : "",
     lastCallOn: isDayKey(raw.lastCallOn) ? raw.lastCallOn : "",
-    endNotifiedOn: isDayKey(raw.endNotifiedOn) ? raw.endNotifiedOn : ""
+    endNotifiedAt: Math.round(endNotifiedAt)
   }
 }
 
 function serialize(store) {
   return JSON.stringify({
-    version: 1,
+    version: STORE_VERSION,
+    medication: isMedication(store.medication) ? store.medication : DEFAULT_MEDICATION,
     doses: store.doses,
     excused: store.excused,
     remindedOn: store.remindedOn,
     lastCallOn: store.lastCallOn,
-    endNotifiedOn: store.endNotifiedOn
+    endNotifiedAt: store.endNotifiedAt
   }, null, 2) + "\n"
 }
 
@@ -130,35 +231,85 @@ function dayMinutes(minutes, dayStartHour) {
   return ((minutes - dayStartHour * 60) % 1440 + 1440) % 1440
 }
 
-// ---- Store edits. One dose per day; every edit returns a new store.
+// ---- Store edits. A day can hold one dose per medication, and short-acting
+// medications can hold several doses in the same day.
 
-function todayDose(doses, now, dayStartHour) {
+function dosesForDay(doses, now, dayStartHour) {
   var today = dayKey(now, dayStartHour)
-  for (var i = doses.length - 1; i >= 0; i--) {
-    if (dayKey(doses[i].at, dayStartHour) === today) return doses[i]
+  var list = []
+  for (var i = 0; i < doses.length; i++) {
+    if (dayKey(doses[i].at, dayStartHour) === today) list.push(doses[i])
   }
-  return null
+  return list
+}
+
+function latestDoseForDay(doses, now, dayStartHour) {
+  var list = dosesForDay(doses, now, dayStartHour)
+  return list.length > 0 ? list[list.length - 1] : null
+}
+
+// Most recent dose of the day. The panel shows this one as "today's dose".
+function todayDose(doses, now, dayStartHour) {
+  return latestDoseForDay(doses, now, dayStartHour)
+}
+
+function todayDoseCount(doses, now, dayStartHour) {
+  return dosesForDay(doses, now, dayStartHour).length
 }
 
 function withStoreFields(store, fields) {
   var next = {
     valid: store.valid,
+    medication: store.medication,
     doses: store.doses,
     excused: store.excused,
     remindedOn: store.remindedOn,
     lastCallOn: store.lastCallOn,
-    endNotifiedOn: store.endNotifiedOn
+    endNotifiedAt: store.endNotifiedAt
   }
   for (var key in fields) next[key] = fields[key]
   return next
 }
 
-function withDose(store, at, dayStartHour) {
+function withMedication(store, id) {
+  if (!isMedication(id) || id === store.medication) return store
+  return withStoreFields(store, { medication: id })
+}
+
+function sortedDoses(doses) {
+  return doses.slice().sort(function (a, b) { return a.at - b.at })
+}
+
+// Replaces every dose of the day with a single one. Kept for the single-dose
+// flow and for edits that correct the whole day.
+function withDose(store, at, dayStartHour, med) {
   var day = dayKey(at, dayStartHour)
+  var medId = isMedication(med) ? med : (isMedication(store.medication) ? store.medication : DEFAULT_MEDICATION)
   var doses = store.doses.filter(function (d) { return dayKey(d.at, dayStartHour) !== day })
-  doses.push({ at: Math.round(at) })
-  doses.sort(function (a, b) { return a.at - b.at })
-  return withStoreFields(store, { doses: doses, excused: excusedWithout(store.excused, day) })
+  doses.push({ at: Math.round(at), med: medId })
+  return withStoreFields(store, {
+    doses: sortedDoses(doses),
+    excused: excusedWithout(store.excused, day),
+    endNotifiedAt: 0
+  })
+}
+
+// Adds one more dose without touching the others. Two clicks within a few
+// minutes count as the same dose and are ignored, which keeps a double click
+// from recording two doses.
+function addDose(store, at, dayStartHour, med) {
+  var when = Math.round(Number(at))
+  if (!isFinite(when) || when <= EARLIEST_DOSE || when >= LATEST_DOSE) return store
+  for (var i = 0; i < store.doses.length; i++) {
+    if (Math.abs(store.doses[i].at - when) < DOSE_GUARD) return store
+  }
+  var medId = isMedication(med) ? med : (isMedication(store.medication) ? store.medication : DEFAULT_MEDICATION)
+  var day = dayKey(when, dayStartHour)
+  var doses = store.doses.concat([{ at: when, med: medId }])
+  return withStoreFields(store, {
+    doses: sortedDoses(doses),
+    excused: excusedWithout(store.excused, day)
+  })
 }
 
 function excusedWithout(excused, day) {
@@ -167,6 +318,23 @@ function excusedWithout(excused, day) {
     if (key !== day) next[key] = excused[key]
   }
   return next
+}
+
+function removeDoseAt(store, at) {
+  var when = Math.round(Number(at))
+  var doses = store.doses.filter(function (d) { return d.at !== when })
+  if (doses.length === store.doses.length) return store
+  return withStoreFields(store, {
+    doses: doses,
+    endNotifiedAt: store.endNotifiedAt === when ? 0 : store.endNotifiedAt
+  })
+}
+
+// Removes the last dose of today, which is what "Desfazer" means.
+function withoutLastDose(store, now, dayStartHour) {
+  var dose = latestDoseForDay(store.doses, now, dayStartHour)
+  if (!dose) return store
+  return removeDoseAt(store, dose.at)
 }
 
 // A day with a dose cannot be excused, and neither can a future day.
@@ -187,19 +355,30 @@ function withoutExcuse(store, day) {
 
 function withoutDay(store, now, dayStartHour) {
   var day = dayKey(now, dayStartHour)
+  var removed = store.doses.filter(function (d) { return dayKey(d.at, dayStartHour) === day })
+  var endNotifiedAt = store.endNotifiedAt
+  for (var i = 0; i < removed.length; i++) {
+    if (removed[i].at === endNotifiedAt) endNotifiedAt = 0
+  }
   return withStoreFields(store, {
     doses: store.doses.filter(function (d) { return dayKey(d.at, dayStartHour) !== day }),
-    endNotifiedOn: store.endNotifiedOn === day ? "" : store.endNotifiedOn
+    endNotifiedAt: endNotifiedAt
   })
 }
 
+// Moves only the last dose of today. Clamped to now and to the day start.
 function shiftToday(store, now, dayStartHour, deltaMinutes) {
-  var dose = todayDose(store.doses, now, dayStartHour)
+  var dose = latestDoseForDay(store.doses, now, dayStartHour)
   if (!dose) return store
   var at = Math.min(now, dose.at + deltaMinutes * MINUTE)
-  var staysInSameDay = dayKey(at, dayStartHour) === dayKey(now, dayStartHour)
-  if (!staysInSameDay) return store
-  return withDose(store, at, dayStartHour)
+  if (dayKey(at, dayStartHour) !== dayKey(now, dayStartHour)) return store
+  var doses = store.doses.map(function (d) {
+    return d.at === dose.at ? { at: Math.round(at), med: d.med } : d
+  })
+  return withStoreFields(store, {
+    doses: sortedDoses(doses),
+    endNotifiedAt: store.endNotifiedAt === dose.at ? Math.round(at) : store.endNotifiedAt
+  })
 }
 
 // "07:30" for the current day. Returns -1 for bad input or a future time.
@@ -250,6 +429,17 @@ function effect(doseAt, now, durationHours) {
     phase: phaseAt(hours, durationHours),
     endsAt: doseAt + durationMs
   }
+}
+
+// `overrideHours` lets a shell.json setting tune the curve for every dose.
+function doseDurationHours(dose, overrideHours) {
+  var hours = Number(overrideHours)
+  if (isFinite(hours) && hours > 0) return hours
+  return medication(dose && dose.med).durationHours
+}
+
+function doseEffect(dose, now, overrideHours) {
+  return effect(dose.at, now, doseDurationHours(dose, overrideHours))
 }
 
 var PHASES = {
@@ -334,25 +524,73 @@ function likelyMinutes(samples, now) {
 
 // An excused day keeps the streak alive without adding to it, and it leaves the
 // adherence count. A dose on the same day wins over the excuse.
-function stats(doses, now, dayStartHour, windowStart, windowEnd, excused) {
+//
+// `medicationId` narrows the timing statistics to one medication, so switching
+// from Venvanse to Ritalina does not mix their usual hours. Streak and
+// adherence stay global: they are about taking your medication at all.
+function stats(doses, now, dayStartHour, windowStart, windowEnd, excused, medicationId) {
+  var filter = isMedication(medicationId) ? medicationId : ""
   var hourCounts = []
   for (var h = 0; h < 24; h++) hourCounts.push(0)
 
   var byDay = {}
-  var samples = []
-  var weekday = []
-  var weekend = []
+  var timingDoses = []
   var insideWindow = 0
+  var firstDoseForMed = {}
+
   for (var i = 0; i < doses.length; i++) {
     var at = doses[i].at
     var minutes = minutesOfDay(at)
-    hourCounts[Math.floor(minutes / 60)]++
+    var key = dayKey(at, dayStartHour)
+    var relative = dayMinutes(minutes, dayStartHour)
+
+    if (byDay[key] === undefined) {
+      byDay[key] = {
+        firstMinutes: minutes,
+        firstRelative: relative,
+        lastMinutes: minutes,
+        lastRelative: relative,
+        times: [],
+        count: 0
+      }
+    }
+    var day = byDay[key]
+    day.count++
+    day.times.push(minutes)
+    if (relative < day.firstRelative) {
+      day.firstMinutes = minutes
+      day.firstRelative = relative
+    }
+    if (relative > day.lastRelative) {
+      day.lastMinutes = minutes
+      day.lastRelative = relative
+    }
+
+    if (filter !== "" && doseMedication(doses[i]) !== filter) continue
+    timingDoses.push({ at: at, minutes: minutes })
     if (inWindow(minutes, windowStart, windowEnd, dayStartHour)) insideWindow++
-    byDay[dayKey(at, dayStartHour)] = minutes
-    samples.push({ at: at, minutes: minutes })
-    var weekDay = keyDate(dayKey(at, dayStartHour)).getDay()
-    if (weekDay === 0 || weekDay === 6) weekend.push(minutes)
-    else weekday.push(minutes)
+    if (firstDoseForMed[key] === undefined || at < firstDoseForMed[key].at) firstDoseForMed[key] = doses[i]
+  }
+
+  // First dose of each day, the one that sets the routine. With a medication
+  // filter it is the first dose of that medication, not of the day.
+  var firstSamples = []
+  var weekday = []
+  var weekend = []
+  var dayKeys = Object.keys(byDay).sort()
+  for (var k = 0; k < dayKeys.length; k++) {
+    byDay[dayKeys[k]].times.sort(function (a, b) { return a - b })
+  }
+
+  var firstKeys = Object.keys(firstDoseForMed).sort()
+  for (var f = 0; f < firstKeys.length; f++) {
+    var firstDose = firstDoseForMed[firstKeys[f]]
+    var firstMinutes = minutesOfDay(firstDose.at)
+    firstSamples.push({ at: firstDose.at, minutes: firstMinutes })
+    hourCounts[Math.floor(firstMinutes / 60)]++
+    var weekDay = keyDate(firstKeys[f]).getDay()
+    if (weekDay === 0 || weekDay === 6) weekend.push(firstMinutes)
+    else weekday.push(firstMinutes)
   }
 
   var today = dayKey(now, dayStartHour)
@@ -377,25 +615,28 @@ function stats(doses, now, dayStartHour, windowStart, windowEnd, excused) {
   var coveredKeys = keys.concat(Object.keys(excuses)).sort()
   var bestStreak = 0
   var run = 0
-  for (var k = 0; k < coveredKeys.length; k++) {
-    var continuesRun = k > 0 && coveredKeys[k] === shiftKey(coveredKeys[k - 1], 1)
+  for (var c = 0; c < coveredKeys.length; c++) {
+    var continuesRun = c > 0 && coveredKeys[c] === shiftKey(coveredKeys[c - 1], 1)
     if (!continuesRun) run = 0
-    if (byDay[coveredKeys[k]] !== undefined) run++
+    if (byDay[coveredKeys[c]] !== undefined) run++
     if (run > bestStreak) bestStreak = run
   }
 
   var days = []
   for (var back = 29; back >= 0; back--) {
-    var key = shiftKey(today, -back)
-    var taken = byDay[key] !== undefined
+    var dayKeyValue = shiftKey(today, -back)
+    var taken = byDay[dayKeyValue] !== undefined
     days.push({
-      key: key,
+      key: dayKeyValue,
       taken: taken,
-      excused: excuses[key] || "",
-      minutes: taken ? byDay[key] : -1,
-      inWindow: taken && inWindow(byDay[key], windowStart, windowEnd, dayStartHour),
+      excused: excuses[dayKeyValue] || "",
+      minutes: taken ? byDay[dayKeyValue].firstMinutes : -1,
+      lastMinutes: taken ? byDay[dayKeyValue].lastMinutes : -1,
+      doseCount: taken ? byDay[dayKeyValue].count : 0,
+      times: taken ? byDay[dayKeyValue].times : [],
+      inWindow: taken && inWindow(byDay[dayKeyValue].firstMinutes, windowStart, windowEnd, dayStartHour),
       isToday: back === 0,
-      weekDay: keyDate(key).getDay()
+      weekDay: keyDate(dayKeyValue).getDay()
     })
   }
 
@@ -419,7 +660,7 @@ function stats(doses, now, dayStartHour, windowStart, windowEnd, excused) {
     }
   }
 
-  var allMinutes = samples.map(function (s) { return s.minutes })
+  var allMinutes = firstSamples.map(function (s) { return s.minutes })
   var mean = circularMean(allMinutes)
   var weekdayMean = circularMean(weekday)
   var weekendMean = circularMean(weekend)
@@ -434,6 +675,9 @@ function stats(doses, now, dayStartHour, windowStart, windowEnd, excused) {
 
   return {
     total: doses.length,
+    medication: filter,
+    medDoses: timingDoses.length,
+    firstDoses: firstSamples.length,
     streak: streak,
     bestStreak: bestStreak,
     days: days,
@@ -444,10 +688,10 @@ function stats(doses, now, dayStartHour, windowStart, windowEnd, excused) {
     adherence: expectedDays > 0 ? takenInWindow / expectedDays : 0,
     hourCounts: hourCounts,
     peakHour: peakHour,
-    peakShare: doses.length > 0 ? peakCount / doses.length : 0,
+    peakShare: firstSamples.length > 0 ? peakCount / firstSamples.length : 0,
     inWindowCount: insideWindow,
-    inWindowShare: doses.length > 0 ? insideWindow / doses.length : 0,
-    likelyMinutes: likelyMinutes(samples, now),
+    inWindowShare: timingDoses.length > 0 ? insideWindow / timingDoses.length : 0,
+    likelyMinutes: likelyMinutes(firstSamples, now),
     meanMinutes: mean ? mean.minutes : -1,
     spreadMinutes: mean ? mean.spread : -1,
     weekdayMinutes: weekdayMean ? weekdayMean.minutes : -1,
@@ -516,6 +760,10 @@ function deltaLabel(minutes) {
   var size = Math.abs(Math.round(minutes))
   var text = size >= 60 ? durationLabel(size * MINUTE) : size + "min"
   return text
+}
+
+function doseOrdinal(count) {
+  return count + "ª"
 }
 
 var EXCUSE_REASONS = [

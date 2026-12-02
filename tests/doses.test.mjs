@@ -202,4 +202,114 @@ assert.equal(D.minutesLabel(one.likelyMinutes), "13:05")
   assert.equal(D.withExcuse(D.emptyStore(), "2026-11-01", "x".repeat(99), now, 4).excused["2026-11-01"].length, 40)
 }
 
+// ---- Medicações.
+
+{
+  const plain = v => JSON.parse(JSON.stringify(v))
+  const now = at(2026, 11, 3, 15, 0)
+
+  // Catálogo.
+  assert.equal(D.MEDICATIONS.length, 4)
+  assert.equal(D.medication("concerta").label, "Concerta")
+  assert.equal(D.medication("ritalina-la").durationHours, 8)
+  assert.equal(D.medication("nope").id, "venvanse")
+  assert.equal(D.isMedication("ritalina"), true)
+  assert.equal(D.isMedication("nope"), false)
+  assert.deepEqual(plain(D.medicationOptions().map(o => o.value)), ["venvanse", "concerta", "ritalina", "ritalina-la"])
+  assert.ok(D.medicationSummary("ritalina").includes("até 3 doses/dia"))
+
+  // Arquivo antigo: sem medicação, tudo vira Venvanse.
+  let oldStore = D.parse(JSON.stringify({ doses: [{ at: at(2026, 11, 2, 8, 0) }] }))
+  assert.equal(oldStore.medication, "venvanse")
+  assert.equal(oldStore.doses[0].med, "venvanse")
+
+  // Medicação ativa e medicação por dose são preservadas.
+  let store = D.parse(JSON.stringify({ medication: "concerta", doses: [
+    { at: at(2026, 11, 2, 8, 0) },
+    { at: at(2026, 11, 3, 8, 0), med: "ritalina" }
+  ] }))
+  assert.equal(store.medication, "concerta")
+  assert.equal(store.doses[0].med, "concerta")
+  assert.equal(store.doses[1].med, "ritalina")
+  assert.equal(D.parse(JSON.stringify({ medication: "x", doses: [] })).medication, "venvanse")
+  assert.equal(D.parse(JSON.stringify({ doses: [{ at: at(2026, 11, 3, 8, 0), med: "x" }] })).doses[0].med, "venvanse")
+
+  // Trocar de medicação não mexe nas doses.
+  const switched = D.withMedication(store, "ritalina")
+  assert.equal(switched.medication, "ritalina")
+  assert.equal(switched.doses.length, 2)
+  assert.equal(D.withMedication(switched, "ritalina"), switched)
+  assert.equal(D.withMedication(switched, "nope"), switched)
+
+  // Várias doses no mesmo dia + proteção contra clique duplo.
+  let multi = D.emptyStore()
+  multi = D.addDose(multi, at(2026, 11, 3, 8, 0), 4, "ritalina")
+  multi = D.addDose(multi, at(2026, 11, 3, 12, 0), 4, "ritalina")
+  assert.equal(multi.doses.length, 2)
+  assert.equal(D.todayDoseCount(multi.doses, now, 4), 2)
+  assert.equal(D.todayDose(multi.doses, now, 4).at, at(2026, 11, 3, 12, 0))
+  assert.equal(D.addDose(multi, at(2026, 11, 3, 12, 3), 4, "ritalina"), multi, "clique duplo")
+  assert.equal(D.addDose(multi, at(2026, 11, 3, 10, 0), 4, "ritalina").doses.length, 3)
+  assert.equal(multi.doses[0].med, "ritalina")
+
+  // Remoção por dose e desfazer a última.
+  assert.equal(D.removeDoseAt(multi, at(2026, 11, 3, 8, 0)).doses.length, 1)
+  assert.equal(D.removeDoseAt(multi, 1).doses.length, 2)
+  assert.equal(D.withoutLastDose(multi, now, 4).doses.length, 1)
+  assert.equal(D.withoutLastDose(multi, now, 4).doses[0].at, at(2026, 11, 3, 8, 0))
+
+  // Ajuste de horário mexe só na última dose.
+  const shifted = D.shiftToday(multi, at(2026, 11, 3, 15, 0), 4, -15)
+  assert.equal(shifted.doses.length, 2)
+  assert.equal(D.clockLabel(shifted.doses[0].at), "08:00")
+  assert.equal(D.clockLabel(shifted.doses[1].at), "11:45")
+
+  // Duração por medicação e override opcional.
+  assert.equal(D.doseDurationHours({ at: 0, med: "concerta" }, 0), 12)
+  assert.equal(D.doseDurationHours({ at: 0, med: "ritalina" }, 0), 4)
+  assert.equal(D.doseDurationHours({ at: at(2026, 11, 3, 8, 0), med: "ritalina" }, 6), 6)
+  const concertaEffect = D.doseEffect({ at: at(2026, 11, 3, 8, 0), med: "concerta" }, at(2026, 11, 3, 14, 0), 0)
+  assert.ok(concertaEffect.phase === "peak" || concertaEffect.phase === "steady")
+  assert.equal(D.clockLabel(concertaEffect.endsAt), "20:00")
+  const ritalinaEffect = D.doseEffect({ at: at(2026, 11, 3, 8, 0), med: "ritalina" }, at(2026, 11, 3, 14, 0), 0)
+  assert.equal(ritalinaEffect.phase, "over")
+  assert.equal(ritalinaEffect.remaining, 0)
+
+  // Estatísticas de horário filtram pela medicação; a sequência é global.
+  const mixed = D.parse(JSON.stringify({ medication: "ritalina", doses: [
+    { at: at(2026, 10, 31, 7, 0), med: "venvanse" },
+    { at: at(2026, 10, 31, 12, 0), med: "ritalina" },
+    { at: at(2026, 11, 1, 8, 0), med: "venvanse" },
+    { at: at(2026, 11, 2, 8, 0), med: "ritalina" },
+    { at: at(2026, 11, 2, 12, 30), med: "ritalina" },
+    { at: at(2026, 11, 3, 8, 5), med: "ritalina" }
+  ] }))
+  const all = D.stats(mixed.doses, now, 4, 480, 780, {}, "")
+  assert.equal(all.total, 6)
+  const rit = D.stats(mixed.doses, now, 4, 480, 780, {}, "ritalina")
+  assert.equal(rit.medDoses, 4)
+  assert.equal(rit.firstDoses, 3, "primeira dose de Ritalina em cada dia")
+  assert.equal(rit.inWindowCount, 4)
+  assert.equal(rit.peakHour, 8)
+  assert.ok(rit.likelyMinutes >= 7 * 60 && rit.likelyMinutes <= 9 * 60)
+  assert.equal(rit.streak, 4)
+  const busyDay = rit.days.find(d => d.key === "2026-11-02")
+  assert.equal(busyDay.doseCount, 2)
+  assert.equal(busyDay.times.length, 2)
+  const ven = D.stats(mixed.doses, now, 4, 480, 780, {}, "venvanse")
+  assert.equal(ven.medDoses, 2)
+  assert.equal(ven.firstDoses, 2)
+  assert.equal(ven.days.find(d => d.key === "2026-11-02").doseCount, 2, "sequência global")
+
+  // Ida e volta no arquivo com medicação e notificação por dose.
+  const notified = D.withStoreFields(multi, { endNotifiedAt: multi.doses[1].at })
+  const round = D.parse(D.serialize(notified))
+  assert.equal(round.medication, "venvanse")
+  assert.equal(round.doses.length, 2)
+  assert.equal(round.doses[0].med, "ritalina")
+  assert.equal(round.endNotifiedAt, multi.doses[1].at)
+  assert.equal(D.parse(JSON.stringify({ doses: [], endNotifiedAt: "x" })).endNotifiedAt, 0)
+  assert.equal(D.parse(D.serialize(D.withMedication(multi, "concerta"))).medication, "concerta")
+}
+
 console.log("ok")

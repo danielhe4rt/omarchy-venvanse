@@ -11,14 +11,31 @@ BarWidget {
   id: root
   moduleName: "he4rt.venvanse"
 
-  readonly property real durationHours: Util.clamp(Number(setting("durationHours", 10)) || 10, 1, 16)
-  readonly property int dayStartHour: Util.clamp(Math.round(Number(setting("dayStartHour", 4)) || 0), 0, 12)
-  readonly property int windowStart: Doses.clockMinutes(setting("windowStart", "08:00"), 8 * 60)
-  readonly property int windowEnd: {
-    var end = Doses.clockMinutes(setting("windowEnd", "13:00"), 13 * 60)
-    var endsAfterStart = Doses.dayMinutes(end, dayStartHour) > Doses.dayMinutes(windowStart, dayStartHour)
-    return endsAfterStart ? end : 13 * 60
+  // Optional manual overrides. When absent, the selected medication profile
+  // supplies the duration and the dose window.
+  readonly property real durationOverride: {
+    var value = setting("durationHours", null)
+    if (value === null || value === undefined || value === "") return 0
+    var hours = Number(value)
+    return isFinite(hours) && hours > 0 ? Util.clamp(hours, 1, 16) : 0
   }
+  readonly property int dayStartHour: Util.clamp(Math.round(Number(setting("dayStartHour", 4)) || 0), 0, 12)
+  readonly property var medicationProfile: Doses.medication(store.medication)
+  readonly property string medicationId: medicationProfile.id
+  readonly property int windowStart: {
+    var value = setting("windowStart", null)
+    if (value === null || value === undefined || value === "") return medicationProfile.windowStart
+    return Doses.clockMinutes(value, medicationProfile.windowStart)
+  }
+  readonly property int windowEnd: {
+    var value = setting("windowEnd", null)
+    var fallback = medicationProfile.windowEnd
+    var end = value === null || value === undefined || value === "" ? fallback : Doses.clockMinutes(value, fallback)
+    var endsAfterStart = Doses.dayMinutes(end, dayStartHour) > Doses.dayMinutes(windowStart, dayStartHour)
+    return endsAfterStart ? end : fallback
+  }
+  readonly property real activeMedDurationHours: durationOverride > 0 ? durationOverride : medicationProfile.durationHours
+
   readonly property bool remind: setting("remind", true) === true
   readonly property bool notifyEffectEnd: setting("notifyEffectEnd", true) === true
   readonly property bool celebrationEnabled: setting("celebration", true) === true
@@ -47,15 +64,18 @@ BarWidget {
     onFileChanged: reload()
   }
 
-  readonly property var todayDose: Doses.todayDose(store.doses, now, dayStartHour)
-  readonly property bool takenToday: todayDose !== null
+  readonly property var todayDoses: Doses.dosesForDay(store.doses, now, dayStartHour)
+  readonly property var todayDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
+  readonly property bool takenToday: todayDoses.length > 0
+  readonly property int todayDoseCount: todayDoses.length
   readonly property bool takenInWindow: takenToday && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
-  readonly property var effect: takenToday ? Doses.effect(todayDose.at, now, durationHours) : null
+  readonly property real durationHours: takenToday ? Doses.doseDurationHours(todayDose, durationOverride) : activeMedDurationHours
+  readonly property var effect: takenToday ? Doses.doseEffect(todayDose, now, durationOverride) : null
   readonly property bool effectActive: effect !== null && effect.phase !== "over"
   readonly property string todayKey: Doses.dayKey(now, dayStartHour)
   readonly property string todayExcuse: !takenToday && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
   readonly property bool excusedToday: todayExcuse !== ""
-  readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused)
+  readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused, medicationId)
   readonly property string windowPhase: Doses.windowPhase(now, windowStart, windowEnd, dayStartHour)
   readonly property int minutesToWindowEnd: Doses.minutesUntil(now, windowEnd, dayStartHour)
   readonly property string windowLabel: Doses.minutesLabel(windowStart) + "–" + Doses.minutesLabel(windowEnd)
@@ -68,20 +88,26 @@ BarWidget {
   }
 
   readonly property string tooltip: {
-    if (!store.valid) return "Venvanse · arquivo de doses ilegível"
-    if (excusedToday) return "Venvanse · hoje justificado (" + Doses.reasonLabel(todayExcuse) + ")"
+    if (!store.valid) return "Doses TDAH · arquivo de doses ilegível"
+    var label = medicationProfile.label
+    if (excusedToday) return label + " · hoje justificado (" + Doses.reasonLabel(todayExcuse) + ")"
     if (!takenToday) {
-      if (windowPhase === "early") return "Venvanse · a janela abre às " + Doses.minutesLabel(windowStart)
-      if (windowPhase === "open") return "Venvanse · hora de tomar (janela até " + Doses.minutesLabel(windowEnd) + ")"
-      if (windowPhase === "closing") return "Venvanse · a janela fecha em " + Doses.durationLabel(minutesToWindowEnd * Doses.MINUTE)
-      return "Venvanse · passou da janela " + windowLabel
+      if (windowPhase === "early") return label + " · a janela abre às " + Doses.minutesLabel(windowStart)
+      if (windowPhase === "open") return label + " · hora de tomar (janela até " + Doses.minutesLabel(windowEnd) + ")"
+      if (windowPhase === "closing") return label + " · a janela fecha em " + Doses.durationLabel(minutesToWindowEnd * Doses.MINUTE)
+      return label + " · passou da janela " + windowLabel
     }
-    var outside = takenInWindow ? "" : " (fora da janela)"
-    if (!effectActive) return "Venvanse · o efeito acabou às " + Doses.clockLabel(effect.endsAt)
-    return "Venvanse · " + Doses.phaseLabel(effect.phase)
-      + "\nTomado às " + Doses.clockLabel(todayDose.at) + outside
-      + " · acaba às " + Doses.clockLabel(effect.endsAt)
-      + " (faltam " + Doses.durationLabel(effect.remaining) + ")"
+
+    var lines = [label + " · " + Doses.phaseLabel(effect.phase) + (takenInWindow ? "" : " (fora da janela)")]
+    for (var i = 0; i < todayDoses.length; i++) {
+      var dose = todayDoses[i]
+      var doseState = Doses.doseEffect(dose, now, durationOverride)
+      lines.push(Doses.clockLabel(dose.at) + " " + Doses.medication(dose.med).label
+        + (doseState.phase === "over" ? " · acabou às " + Doses.clockLabel(doseState.endsAt)
+          : " · até " + Doses.clockLabel(doseState.endsAt)))
+    }
+    if (effectActive) lines.push("faltam " + Doses.durationLabel(effect.remaining) + " da última dose")
+    return lines.join("\n")
   }
 
   // ---- Store.
@@ -114,29 +140,42 @@ BarWidget {
 
   function take(minutesAgo) {
     var at = Date.now() - Math.max(0, Number(minutesAgo) || 0) * Doses.MINUTE
-    recordDose(at)
+    return recordDose(at)
   }
 
   function takeAt(clock) {
     var at = Doses.clockToday(clock, Date.now(), root.dayStartHour)
     if (at < 0) return false
-    recordDose(at)
-    return true
+    return recordDose(at)
   }
 
   function recordDose(at) {
-    if (!root.loaded || !root.store.valid) return
+    if (!root.loaded || !root.store.valid) return false
     var firstDoseToday = !root.takenToday
-    save(Doses.withDose(root.store, at, root.dayStartHour))
+    var next = Doses.addDose(root.store, at, root.dayStartHour, root.medicationId)
+    if (next === root.store) return false
+    save(next)
     if (firstDoseToday) celebrate()
+    return true
   }
 
   function undo() {
-    save(Doses.withoutDay(root.store, Date.now(), root.dayStartHour))
+    save(Doses.withoutLastDose(root.store, Date.now(), root.dayStartHour))
+  }
+
+  function removeDose(at) {
+    save(Doses.removeDoseAt(root.store, at))
   }
 
   function shift(deltaMinutes) {
     save(Doses.shiftToday(root.store, Date.now(), root.dayStartHour, deltaMinutes))
+  }
+
+  function chooseMedication(id) {
+    if (!Doses.isMedication(id)) return false
+    if (id === root.medicationId) return true
+    save(Doses.withMedication(root.store, id))
+    return true
   }
 
   function excuse(day, reason) {
@@ -153,7 +192,7 @@ BarWidget {
   function celebrate() {
     var celebrationAllowed = root.celebrationEnabled && Style.duration(100) > 0
     if (!celebrationAllowed) {
-      notify("normal", "Venvanse tomado", "Foco até " + Doses.clockLabel(root.effect ? root.effect.endsAt : Date.now()) + ".", false)
+      notify("normal", root.medicationProfile.label + " tomado", "Foco até " + Doses.clockLabel(root.effect ? root.effect.endsAt : Date.now()) + ".", false)
       return
     }
     celebrationLoader.active = true
@@ -203,7 +242,7 @@ BarWidget {
   // Clicking the notification card runs its first action, so the first action
   // only opens the panel. Dismissing the reminder must never record a dose.
   function notify(urgency, headline, description, withTakeAction) {
-    var argv = ["omarchy-notification-send", "--app-name", "Venvanse", "-g", root.pillGlyph, "-u", urgency, headline, description]
+    var argv = ["omarchy-notification-send", "--app-name", "Doses TDAH", "-g", root.pillGlyph, "-u", urgency, headline, description]
     if (withTakeAction) {
       argv = argv.concat([
         "--action", "Abrir", "omarchy-shell", root.moduleName, "open",
@@ -216,23 +255,25 @@ BarWidget {
   function checkNotifications() {
     if (!root.loaded || !root.store.valid || !isLeader()) return
     var today = Doses.dayKey(root.now, root.dayStartHour)
+    var label = root.medicationProfile.label
 
     var lastCallDue = root.remind && root.pending && root.windowPhase === "closing" && root.store.lastCallOn !== today
     var openReminderDue = root.remind && root.pending && root.windowPhase === "open" && root.store.remindedOn !== today
     if (lastCallDue) {
       save(Doses.withStoreFields(root.store, { remindedOn: today, lastCallOn: today }))
-      notify("critical", "Venvanse · última chamada",
+      notify("critical", "Última chamada · " + label,
         "A janela fecha às " + Doses.minutesLabel(root.windowEnd) + ". Depois disso o efeito invade a noite.", true)
     } else if (openReminderDue) {
       save(Doses.withStoreFields(root.store, { remindedOn: today }))
-      notify("normal", "Hora do Venvanse", "Janela aberta até " + Doses.minutesLabel(root.windowEnd) + ".", true)
+      notify("normal", "Hora da dose · " + label, "Janela aberta até " + Doses.minutesLabel(root.windowEnd) + ".", true)
     }
 
     var effectJustEnded = root.notifyEffectEnd && root.effect !== null && root.effect.phase === "over"
-      && root.now - root.effect.endsAt < 2 * Doses.HOUR && root.store.endNotifiedOn !== today
+      && root.now - root.effect.endsAt < 2 * Doses.HOUR && root.store.endNotifiedAt !== root.todayDose.at
     if (effectJustEnded) {
-      save(Doses.withStoreFields(root.store, { endNotifiedOn: today }))
-      notify("low", "Efeito do Venvanse acabou", "Tomado às " + Doses.clockLabel(root.todayDose.at) + ". Hora de desacelerar.", false)
+      save(Doses.withStoreFields(root.store, { endNotifiedAt: root.todayDose.at }))
+      notify("low", "Efeito do " + Doses.medication(root.todayDose.med).label + " acabou",
+        "Última dose às " + Doses.clockLabel(root.todayDose.at) + ". Hora de desacelerar.", false)
     }
   }
 
@@ -301,8 +342,10 @@ BarWidget {
     function close(): void { root.close() }
     function toggle(): void { root.togglePanel() }
     function take(): void { root.take(0) }
-    function takeAt(clock: string): string { return root.takeAt(clock) ? "ok" : "horário inválido ou no futuro" }
+    function takeAt(clock: string): string { return root.takeAt(clock) ? "ok" : "horário inválido, no futuro ou repetido" }
     function undo(): void { root.undo() }
+    function medication(): string { return root.medicationId }
+    function setMedication(id: string): string { return root.chooseMedication(id) ? "ok" : "medicação desconhecida" }
     function excuse(reason: string): string { return root.excuse(root.todayKey, reason) ? "ok" : "hoje já tem dose ou o motivo está vazio" }
     function excuseDay(day: string, reason: string): string { return root.excuse(day, reason) ? "ok" : "dia inválido, no futuro ou com dose, ou motivo vazio" }
     function unexcuse(day: string): void { root.removeExcuse(day) }

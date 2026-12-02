@@ -10,31 +10,43 @@ Rectangle {
 
   QtObject {
     id: host
-    readonly property double now: new Date(2026, 10, 3, 10, 30).getTime()
+    property double now: new Date(2026, 10, 3, 10, 30).getTime()
     property var store: Doses.parse(JSON.stringify({ doses: [
       { at: new Date(2026, 9, 29, 12, 22).getTime() },
       { at: new Date(2026, 9, 30, 12, 41).getTime() },
       { at: new Date(2026, 9, 31, 12, 19).getTime() }
     ] }))
     readonly property int dayStartHour: 4
-    readonly property real durationHours: 10
-    readonly property int windowStart: 480
-    readonly property int windowEnd: 780
-    readonly property string windowLabel: "08:00–13:00"
+    readonly property string medicationId: store.medication
+    readonly property var medicationProfile: Doses.medication(medicationId)
+    readonly property var todayDoses: Doses.dosesForDay(store.doses, now, dayStartHour)
+    readonly property var todayDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
+    readonly property int todayDoseCount: todayDoses.length
+    readonly property bool takenToday: todayDose !== null
+    readonly property real durationOverride: 0
+    readonly property real activeMedDurationHours: medicationProfile.durationHours
+    readonly property real durationHours: todayDose ? Doses.doseDurationHours(todayDose, 0) : activeMedDurationHours
+    readonly property int windowStart: medicationProfile.windowStart
+    readonly property int windowEnd: medicationProfile.windowEnd
+    readonly property string windowLabel: Doses.minutesLabel(windowStart) + "–" + Doses.minutesLabel(windowEnd)
     readonly property string windowPhase: Doses.windowPhase(now, windowStart, windowEnd, dayStartHour)
-    readonly property int minutesToWindowEnd: 150
-    readonly property var todayDose: Doses.todayDose(store.doses, now, dayStartHour)
-    readonly property bool takenInWindow: true
-    readonly property var effect: todayDose ? Doses.effect(todayDose.at, now, durationHours) : null
+    readonly property int minutesToWindowEnd: Doses.minutesUntil(now, windowEnd, dayStartHour)
+    readonly property bool takenInWindow: takenToday && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
+    readonly property var effect: todayDose ? Doses.doseEffect(todayDose, now, 0) : null
     readonly property string todayKey: Doses.dayKey(now, dayStartHour)
-    readonly property string todayExcuse: !todayDose && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
+    readonly property string todayExcuse: !takenToday && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
     readonly property bool overdue: false
     readonly property color popColor: "#7e9cd8"
-    readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused)
+    readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused, medicationId)
     property int takes: 0
-    function take(m) { takes++; store = Doses.withDose(store, now, dayStartHour) }
+    function take(m) {
+      takes++
+      store = Doses.addDose(store, now - (Number(m) || 0) * Doses.MINUTE, dayStartHour, medicationId)
+    }
     function shift(d) {}
-    function undo() {}
+    function undo() { store = Doses.withoutLastDose(store, now, dayStartHour) }
+    function removeDose(at) { store = Doses.removeDoseAt(store, at) }
+    function chooseMedication(id) { store = Doses.withMedication(store, id) }
     function excuse(day, reason) { store = Doses.withExcuse(store, day, reason, now, dayStartHour) }
     function removeExcuse(day) { store = Doses.withoutExcuse(store, day) }
   }
@@ -143,6 +155,46 @@ Rectangle {
       visibleButton("Desfazer").clicked()
       compare(p.canTake, true)
       compare(p.todayExcuse, "")
+    }
+
+    function test_medication_menu() {
+      var p = loader.item
+      host.now = new Date(2026, 10, 3, 10, 30).getTime()
+      host.store = Doses.parse(JSON.stringify({ doses: [] }))
+
+      compare(p.medicationId, "venvanse")
+      compare(p.medicationOptions.length, 4)
+      compare(p.durationHours, 10)
+
+      // Trocar no menu troca o perfil, a duração e a janela.
+      p.setMedication("ritalina")
+      compare(host.store.medication, "ritalina")
+      compare(p.medicationProfile.label, "Ritalina")
+      compare(p.medicationProfile.durationHours, 4)
+      compare(p.windowLabel, "07:00–16:00")
+      compare(p.durationHours, 4)
+      verify(hasText("Metilfenidato · ~4 h de efeito · até 3 doses/dia"))
+
+      // Duas doses no mesmo dia, com a medicação carimbada em cada uma.
+      p.take(60)
+      compare(p.todayDoseCount, 1)
+      p.take(0)
+      compare(p.todayDoseCount, 2)
+      compare(p.todayDose.med, "ritalina")
+      compare(p.metaLine, "2 doses · última às 10:30 · dentro da janela")
+      compare(p.canAddDose, true)
+      verify(hasText("2 de 3 doses hoje"))
+
+      p.undo()
+      compare(p.todayDoseCount, 1)
+      p.undo()
+      compare(p.todayDoseCount, 0)
+
+      // Outro perfil, outra janela.
+      p.setMedication("concerta")
+      compare(host.store.medication, "concerta")
+      compare(p.durationHours, 12)
+      compare(p.windowLabel, "07:00–11:00")
     }
   }
 }
