@@ -223,13 +223,14 @@ assert.equal(D.minutesLabel(one.likelyMinutes), "13:05")
   assert.equal(oldStore.medication, "venvanse")
   assert.equal(oldStore.doses[0].med, "venvanse")
 
-  // Medicação ativa e medicação por dose são preservadas.
+  // Medicação ativa e medicação por dose são preservadas. Dose sem tag é
+  // legado e continua Venvanse, mesmo com outra medicação ativa.
   let store = D.parse(JSON.stringify({ medication: "concerta", doses: [
     { at: at(2026, 11, 2, 8, 0) },
     { at: at(2026, 11, 3, 8, 0), med: "ritalina" }
   ] }))
   assert.equal(store.medication, "concerta")
-  assert.equal(store.doses[0].med, "concerta")
+  assert.equal(store.doses[0].med, "venvanse")
   assert.equal(store.doses[1].med, "ritalina")
   assert.equal(D.parse(JSON.stringify({ medication: "x", doses: [] })).medication, "venvanse")
   assert.equal(D.parse(JSON.stringify({ doses: [{ at: at(2026, 11, 3, 8, 0), med: "x" }] })).doses[0].med, "venvanse")
@@ -310,6 +311,76 @@ assert.equal(D.minutesLabel(one.likelyMinutes), "13:05")
   assert.equal(round.endNotifiedAt, multi.doses[1].at)
   assert.equal(D.parse(JSON.stringify({ doses: [], endNotifiedAt: "x" })).endNotifiedAt, 0)
   assert.equal(D.parse(D.serialize(D.withMedication(multi, "concerta"))).medication, "concerta")
+}
+
+// ---- Ajustes, janela e merge entre monitores.
+
+{
+  const plain = v => JSON.parse(JSON.stringify(v))
+  const now = at(2026, 11, 3, 15, 0)
+
+  // Colisão: 08:00 e 08:15; -15 do segundo bateria em 08:00.
+  let colliding = D.emptyStore()
+  colliding = D.addDose(colliding, at(2026, 11, 3, 8, 0), 4, "ritalina")
+  colliding = D.addDose(colliding, at(2026, 11, 3, 8, 15), 4, "ritalina")
+  assert.equal(D.shiftToday(colliding, now, 4, -15), colliding, "não cria dois registros no mesmo horário")
+  const moved = D.shiftDose(colliding, at(2026, 11, 3, 8, 15), now, 4, 15)
+  assert.equal(D.clockLabel(moved.doses[1].at), "08:30")
+  assert.equal(moved.doses.length, 2)
+  assert.equal(D.shiftDose(colliding, 0, now, 4, 15), colliding, "dose inexistente")
+
+  // Janela: um override de início sozinho não deixa o fim inválido.
+  const ven = D.medication("venvanse")
+  const conc = D.medication("concerta")
+  assert.deepEqual(plain(D.windowPair(null, null, ven, 4)), { start: 480, end: 780 })
+  assert.deepEqual(plain(D.windowPair("12:00", null, ven, 4)), { start: 720, end: 780 })
+  assert.deepEqual(plain(D.windowPair("12:00", null, conc, 4)), { start: 420, end: 660 })
+  assert.deepEqual(plain(D.windowPair("07:30", "11:30", conc, 4)), { start: 450, end: 690 })
+  assert.deepEqual(plain(D.windowPair("13:00", "08:00", ven, 4)), { start: 480, end: 780 })
+
+  // Merge: duas cópias do arquivo com edições independentes.
+  const base = D.parse(JSON.stringify({ doses: [{ at: at(2026, 11, 3, 8, 0), med: "venvanse" }] }))
+  const next = D.withMedication(D.addDose(base, at(2026, 11, 3, 8, 30), 4, "venvanse"), "concerta")
+  const latest = D.parse(JSON.stringify({ medication: "venvanse", doses: [
+    { at: at(2026, 11, 3, 8, 0), med: "venvanse" },
+    { at: at(2026, 11, 3, 9, 0), med: "ritalina" }
+  ] }))
+  const merged = D.mergeStore(base, next, latest)
+  assert.equal(merged.medication, "concerta")
+  assert.deepEqual(plain(merged.doses.map(d => D.clockLabel(d.at))), ["08:00", "08:30", "09:00"])
+  assert.equal(merged.doses.find(d => D.clockLabel(d.at) === "09:00").med, "ritalina")
+
+  // Remoção preserva a dose que o outro monitor adicionou.
+  const base2 = D.parse(JSON.stringify({ doses: [
+    { at: at(2026, 11, 3, 8, 0), med: "venvanse" },
+    { at: at(2026, 11, 3, 9, 0), med: "ritalina" }
+  ] }))
+  const next2 = D.removeDoseAt(base2, at(2026, 11, 3, 8, 0))
+  const latest2 = D.parse(JSON.stringify({ doses: [
+    { at: at(2026, 11, 3, 8, 0), med: "venvanse" },
+    { at: at(2026, 11, 3, 9, 0), med: "ritalina" },
+    { at: at(2026, 11, 3, 10, 0), med: "concerta" }
+  ] }))
+  const merged2 = D.mergeStore(base2, next2, latest2)
+  assert.deepEqual(plain(merged2.doses.map(d => D.clockLabel(d.at))), ["09:00", "10:00"])
+
+  // Ajuste: remove o horário antigo e adiciona o novo.
+  const base3 = D.addDose(D.emptyStore(), at(2026, 11, 3, 12, 0), 4, "venvanse")
+  const next3 = D.shiftToday(base3, now, 4, -15)
+  const latest3 = D.parse(JSON.stringify({ doses: [{ at: at(2026, 11, 3, 12, 0), med: "venvanse" }] }))
+  const merged3 = D.mergeStore(base3, next3, latest3)
+  assert.equal(D.clockLabel(merged3.doses[0].at), "11:45")
+  assert.equal(merged3.doses.length, 1)
+
+  // Justificativa e flags também são mescladas.
+  const base4 = D.emptyStore()
+  const next4 = D.withStoreFields(D.withExcuse(base4, "2026-11-02", "sick", now, 4), { remindedOn: "2026-11-03" })
+  const latest4 = D.parse(JSON.stringify({ doses: [{ at: at(2026, 11, 3, 8, 0), med: "venvanse" }], excused: { "2026-11-01": "pause" } }))
+  const merged4 = D.mergeStore(base4, next4, latest4)
+  assert.equal(merged4.excused["2026-11-01"], "pause")
+  assert.equal(merged4.excused["2026-11-02"], "sick")
+  assert.equal(merged4.remindedOn, "2026-11-03")
+  assert.equal(merged4.doses.length, 1)
 }
 
 console.log("ok")

@@ -22,18 +22,10 @@ BarWidget {
   readonly property int dayStartHour: Util.clamp(Math.round(Number(setting("dayStartHour", 4)) || 0), 0, 12)
   readonly property var medicationProfile: Doses.medication(store.medication)
   readonly property string medicationId: medicationProfile.id
-  readonly property int windowStart: {
-    var value = setting("windowStart", null)
-    if (value === null || value === undefined || value === "") return medicationProfile.windowStart
-    return Doses.clockMinutes(value, medicationProfile.windowStart)
-  }
-  readonly property int windowEnd: {
-    var value = setting("windowEnd", null)
-    var fallback = medicationProfile.windowEnd
-    var end = value === null || value === undefined || value === "" ? fallback : Doses.clockMinutes(value, fallback)
-    var endsAfterStart = Doses.dayMinutes(end, dayStartHour) > Doses.dayMinutes(windowStart, dayStartHour)
-    return endsAfterStart ? end : fallback
-  }
+  readonly property var resolvedWindow: Doses.windowPair(
+    setting("windowStart", null), setting("windowEnd", null), medicationProfile, dayStartHour)
+  readonly property int windowStart: resolvedWindow.start
+  readonly property int windowEnd: resolvedWindow.end
   readonly property real activeMedDurationHours: durationOverride > 0 ? durationOverride : medicationProfile.durationHours
 
   readonly property bool remind: setting("remind", true) === true
@@ -65,12 +57,23 @@ BarWidget {
   }
 
   readonly property var todayDoses: Doses.dosesForDay(store.doses, now, dayStartHour)
-  readonly property var todayDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
+  readonly property var todayDosesForMed: {
+    var list = []
+    for (var i = 0; i < todayDoses.length; i++) {
+      if (todayDoses[i].med === medicationId) list.push(todayDoses[i])
+    }
+    return list
+  }
+  readonly property var todayDose: todayDosesForMed.length > 0 ? todayDosesForMed[todayDosesForMed.length - 1] : null
+  readonly property var latestDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
   readonly property bool takenToday: todayDoses.length > 0
+  readonly property bool takenSelectedMed: todayDose !== null
   readonly property int todayDoseCount: todayDoses.length
-  readonly property bool takenInWindow: takenToday && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
-  readonly property real durationHours: takenToday ? Doses.doseDurationHours(todayDose, durationOverride) : activeMedDurationHours
-  readonly property var effect: takenToday ? Doses.doseEffect(todayDose, now, durationOverride) : null
+  readonly property int todayDoseCountForMed: todayDosesForMed.length
+  readonly property bool takenInWindow: takenSelectedMed && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
+  readonly property real durationHours: takenSelectedMed ? Doses.doseDurationHours(todayDose, durationOverride) : activeMedDurationHours
+  readonly property var effect: takenSelectedMed ? Doses.doseEffect(todayDose, now, durationOverride) : null
+  readonly property var latestEffect: latestDose ? Doses.doseEffect(latestDose, now, durationOverride) : null
   readonly property bool effectActive: effect !== null && effect.phase !== "over"
   readonly property string todayKey: Doses.dayKey(now, dayStartHour)
   readonly property string todayExcuse: !takenToday && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
@@ -79,7 +82,7 @@ BarWidget {
   readonly property string windowPhase: Doses.windowPhase(now, windowStart, windowEnd, dayStartHour)
   readonly property int minutesToWindowEnd: Doses.minutesUntil(now, windowEnd, dayStartHour)
   readonly property string windowLabel: Doses.minutesLabel(windowStart) + "–" + Doses.minutesLabel(windowEnd)
-  readonly property bool pending: loaded && !takenToday && !excusedToday
+  readonly property bool pending: loaded && !takenSelectedMed && !excusedToday
   readonly property bool overdue: pending && (windowPhase === "closing" || windowPhase === "late")
 
   readonly property string barText: {
@@ -91,7 +94,13 @@ BarWidget {
     if (!store.valid) return "Doses TDAH · arquivo de doses ilegível"
     var label = medicationProfile.label
     if (excusedToday) return label + " · hoje justificado (" + Doses.reasonLabel(todayExcuse) + ")"
-    if (!takenToday) {
+    if (!takenSelectedMed) {
+      if (takenToday) {
+        var last = latestDose
+        var lastState = Doses.doseEffect(last, now, durationOverride)
+        return label + " · ainda sem dose hoje\nÚltima: " + Doses.medication(last.med).label + " às "
+          + Doses.clockLabel(last.at) + " · até " + Doses.clockLabel(lastState.endsAt)
+      }
       if (windowPhase === "early") return label + " · a janela abre às " + Doses.minutesLabel(windowStart)
       if (windowPhase === "open") return label + " · hora de tomar (janela até " + Doses.minutesLabel(windowEnd) + ")"
       if (windowPhase === "closing") return label + " · a janela fecha em " + Doses.durationLabel(minutesToWindowEnd * Doses.MINUTE)
@@ -119,10 +128,28 @@ BarWidget {
   }
 
   function save(next) {
-    if (!root.loaded || !root.store.valid || next === root.store) return
-    root.store = next
+    if (!root.loaded || !root.store.valid || next === root.store) return false
+    var persisted = persistedStore()
+    if (!persisted.valid) return false
+    var latest = persisted.store || root.store
+    var merged = Doses.mergeStore(root.store, next, latest)
+    root.store = merged
     root.now = Date.now()
-    storeFile.setText(Doses.serialize(next))
+    storeFile.setText(Doses.serialize(merged))
+    return true
+  }
+
+  // Reads the file synchronously before every write. The file is tiny and this
+  // only runs on a user action or a once-a-day notification flag, so it is
+  // cheaper than losing a dose recorded by another monitor.
+  function persistedStore() {
+    saveFile.reload()
+    saveFile.waitForJob()
+    if (!saveFile.loaded) return { valid: true, store: null }
+    var raw = String(saveFile.text() || "")
+    if (raw.trim() === "") return { valid: true, store: null }
+    var parsed = Doses.parse(raw)
+    return { valid: parsed.valid, store: parsed.valid ? parsed : null }
   }
 
   FileView {
@@ -130,10 +157,19 @@ BarWidget {
     path: root.statePath
     watchChanges: true
     atomicWrites: true
+    blockWrites: true
     printErrors: false
     onLoaded: root.applyText(text())
     onLoadFailed: root.applyText("")
     onFileChanged: reload()
+  }
+
+  FileView {
+    id: saveFile
+    path: root.statePath
+    preload: false
+    watchChanges: false
+    printErrors: false
   }
 
   // ---- Actions.
@@ -154,13 +190,14 @@ BarWidget {
     var firstDoseToday = !root.takenToday
     var next = Doses.addDose(root.store, at, root.dayStartHour, root.medicationId)
     if (next === root.store) return false
-    save(next)
+    if (!save(next)) return false
     if (firstDoseToday) celebrate()
     return true
   }
 
   function undo() {
-    save(Doses.withoutLastDose(root.store, Date.now(), root.dayStartHour))
+    if (!root.todayDose) return
+    save(Doses.removeDoseAt(root.store, root.todayDose.at))
   }
 
   function removeDose(at) {
@@ -168,21 +205,21 @@ BarWidget {
   }
 
   function shift(deltaMinutes) {
-    save(Doses.shiftToday(root.store, Date.now(), root.dayStartHour, deltaMinutes))
+    if (!root.todayDose) return
+    save(Doses.shiftDose(root.store, root.todayDose.at, Date.now(), root.dayStartHour, deltaMinutes))
   }
 
   function chooseMedication(id) {
     if (!Doses.isMedication(id)) return false
     if (id === root.medicationId) return true
-    save(Doses.withMedication(root.store, id))
-    return true
+    if (!root.loaded || !root.store.valid) return false
+    return save(Doses.withMedication(root.store, id))
   }
 
   function excuse(day, reason) {
     var next = Doses.withExcuse(root.store, day, reason, Date.now(), root.dayStartHour)
     if (next === root.store) return false
-    save(next)
-    return true
+    return save(next)
   }
 
   function removeExcuse(day) {
@@ -260,20 +297,22 @@ BarWidget {
     var lastCallDue = root.remind && root.pending && root.windowPhase === "closing" && root.store.lastCallOn !== today
     var openReminderDue = root.remind && root.pending && root.windowPhase === "open" && root.store.remindedOn !== today
     if (lastCallDue) {
-      save(Doses.withStoreFields(root.store, { remindedOn: today, lastCallOn: today }))
+      if (!save(Doses.withStoreFields(root.store, { remindedOn: today, lastCallOn: today }))) return
       notify("critical", "Última chamada · " + label,
         "A janela fecha às " + Doses.minutesLabel(root.windowEnd) + ". Depois disso o efeito invade a noite.", true)
     } else if (openReminderDue) {
-      save(Doses.withStoreFields(root.store, { remindedOn: today }))
+      if (!save(Doses.withStoreFields(root.store, { remindedOn: today }))) return
       notify("normal", "Hora da dose · " + label, "Janela aberta até " + Doses.minutesLabel(root.windowEnd) + ".", true)
     }
 
-    var effectJustEnded = root.notifyEffectEnd && root.effect !== null && root.effect.phase === "over"
-      && root.now - root.effect.endsAt < 2 * Doses.HOUR && root.store.endNotifiedAt !== root.todayDose.at
+    var endedDose = root.latestDose
+    var endedEffect = root.latestEffect
+    var effectJustEnded = root.notifyEffectEnd && endedEffect !== null && endedEffect.phase === "over"
+      && root.now - endedEffect.endsAt < 2 * Doses.HOUR && root.store.endNotifiedAt !== endedDose.at
     if (effectJustEnded) {
-      save(Doses.withStoreFields(root.store, { endNotifiedAt: root.todayDose.at }))
-      notify("low", "Efeito do " + Doses.medication(root.todayDose.med).label + " acabou",
-        "Última dose às " + Doses.clockLabel(root.todayDose.at) + ". Hora de desacelerar.", false)
+      if (!save(Doses.withStoreFields(root.store, { endNotifiedAt: endedDose.at }))) return
+      notify("low", "Efeito do " + Doses.medication(endedDose.med).label + " acabou",
+        "Última dose às " + Doses.clockLabel(endedDose.at) + ". Hora de desacelerar.", false)
     }
   }
 
@@ -345,7 +384,7 @@ BarWidget {
     function takeAt(clock: string): string { return root.takeAt(clock) ? "ok" : "horário inválido, no futuro ou repetido" }
     function undo(): void { root.undo() }
     function medication(): string { return root.medicationId }
-    function setMedication(id: string): string { return root.chooseMedication(id) ? "ok" : "medicação desconhecida" }
+    function setMedication(id: string): string { return root.chooseMedication(id) ? "ok" : "medicação desconhecida ou arquivo de doses inválido" }
     function excuse(reason: string): string { return root.excuse(root.todayKey, reason) ? "ok" : "hoje já tem dose ou o motivo está vazio" }
     function excuseDay(day: string, reason: string): string { return root.excuse(day, reason) ? "ok" : "dia inválido, no futuro ou com dose, ou motivo vazio" }
     function unexcuse(day: string): void { root.removeExcuse(day) }

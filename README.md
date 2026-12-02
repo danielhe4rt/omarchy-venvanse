@@ -21,7 +21,7 @@ O menu fica logo abaixo do título do painel, em **Medicação**. Ele mostra o p
 | Ritalina | Metilfenidato | 4 h | 07:00–16:00 | até 3 |
 | Ritalina LA | Metilfenidato LA | 8 h | 08:00–12:00 | 1 |
 
-Cada dose guarda a medicação usada. Se você trocar de remédio no meio do dia, a dose antiga continua com a duração e o histórico dela, e a próxima dose já entra com o perfil novo. As estatísticas de horário são calculadas só com as doses da medicação selecionada; sequência e adesão continuam valendo para o dia, não importa o remédio.
+Cada dose guarda a medicação usada. Se você trocar de remédio no meio do dia, a dose antiga continua com a duração e o histórico dela, e a próxima dose já entra com o perfil novo. O painel passa a contar as doses da medicação escolhida e mantém as outras na lista de doses do dia, então dá para registrar a nova mesmo já tendo tomado a anterior. As estatísticas de horário são calculadas só com as doses da medicação selecionada; sequência e adesão continuam valendo para o dia, não importa o remédio.
 
 As durações e janelas são **estimativas iniciais**, não valores clínicos. Dá para ajustar sem tocar no código (veja [Configuração](#configuração)).
 

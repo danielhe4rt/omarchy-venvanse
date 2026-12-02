@@ -21,16 +21,26 @@ Panel {
   readonly property var medicationOptions: Doses.medicationOptions()
   readonly property string medicationSummary: Doses.medicationSummary(medicationId)
   readonly property var todayDoses: host && host.todayDoses ? host.todayDoses : (host && host.todayDose ? [host.todayDose] : [])
-  readonly property var todayDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
-  readonly property bool takenToday: todayDose !== null
+  readonly property var todayDosesForMed: {
+    if (host && host.todayDosesForMed) return host.todayDosesForMed
+    var list = []
+    for (var i = 0; i < todayDoses.length; i++) {
+      if (todayDoses[i].med === medicationId) list.push(todayDoses[i])
+    }
+    return list
+  }
+  readonly property var todayDose: todayDosesForMed.length > 0 ? todayDosesForMed[todayDosesForMed.length - 1] : null
+  readonly property bool takenSelectedMed: todayDose !== null
+  readonly property bool takenToday: host && host.takenToday !== undefined ? host.takenToday : todayDoses.length > 0
   readonly property int todayDoseCount: todayDoses.length
+  readonly property int todayDoseCountForMed: todayDosesForMed.length
   readonly property int doseLimit: medicationProfile.dosesPerDay
   readonly property bool overdue: host ? host.overdue : false
   readonly property string todayKey: host ? host.todayKey : ""
   readonly property string todayExcuse: host ? host.todayExcuse : ""
   readonly property bool excusedToday: todayExcuse !== ""
   readonly property bool canTake: !excusedToday
-  readonly property bool canAddDose: !excusedToday && todayDoseCount < doseLimit
+  readonly property bool canAddDose: !excusedToday && todayDoseCountForMed < doseLimit
   readonly property var effect: host ? host.effect : null
   readonly property var stats: host ? host.stats : Doses.stats([], Date.now(), 4, 480, 780, {}, "venvanse")
   readonly property real durationOverride: host ? host.durationOverride : 0
@@ -85,19 +95,24 @@ Panel {
   }
 
   readonly property string doseCountLine: {
-    if (!takenToday) return ""
-    if (todayDoseCount > doseLimit)
-      return todayDoseCount + " doses hoje · acima do comum para " + medicationProfile.label + " (" + doseLimit + ")"
-    return todayDoseCount + " de " + doseLimit + " doses hoje"
+    if (!takenSelectedMed) return ""
+    if (todayDoseCountForMed > doseLimit)
+      return todayDoseCountForMed + " doses hoje · acima do comum para " + medicationProfile.label + " (" + doseLimit + ")"
+    return todayDoseCountForMed + " de " + doseLimit + " doses hoje"
   }
 
   readonly property string metaLine: {
     if (!storeValid) return "arquivo de doses ilegível"
-    if (takenToday) {
-      var prefix = todayDoseCount > 1
-        ? todayDoseCount + " doses · última às " + Doses.clockLabel(todayDose.at)
+    if (takenSelectedMed) {
+      var prefix = todayDoseCountForMed > 1
+        ? todayDoseCountForMed + " doses · última às " + Doses.clockLabel(todayDose.at)
         : "tomado às " + Doses.clockLabel(todayDose.at)
       return prefix + (takenInWindow ? " · dentro da janela" : " · fora da janela")
+    }
+    if (takenToday) {
+      var latest = todayDoses[todayDoses.length - 1]
+      return "ainda sem dose de " + medicationProfile.label + " hoje · última de "
+        + Doses.medication(latest.med).label + " às " + Doses.clockLabel(latest.at)
     }
     if (excusedToday) return "dia justificado · " + Doses.reasonLabel(todayExcuse)
     if (windowPhase === "early") return "a janela abre às " + Doses.minutesLabel(windowStart)
@@ -182,10 +197,10 @@ Panel {
                 width: Style.space(40)
                 height: Style.space(17)
                 rotation: -35
-                filled: root.takenToday
+                filled: root.takenSelectedMed
                 capColor: root.overdue ? root.urgent : root.accent
                 bodyColor: root.foreground
-                opacity: root.takenToday || root.overdue ? 1 : 0.55
+                opacity: root.takenSelectedMed || root.overdue ? 1 : 0.55
               }
             }
           }
@@ -219,12 +234,68 @@ Panel {
             }
           }
 
+          // ---- All doses of the day, including other medications.
+
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+            visible: root.todayDoseCount > 1 || (root.takenToday && !root.takenSelectedMed)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Doses de hoje"
+              color: Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: root.todayDoses
+
+              Item {
+                id: doseRow
+                required property var modelData
+                readonly property var doseState: Doses.doseEffect(modelData, root.now, root.durationOverride)
+                width: parent.width
+                height: Math.max(doseText.implicitHeight, removeDoseButton.implicitHeight)
+
+                Text {
+                  id: doseText
+                  textFormat: Text.PlainText
+                  anchors.left: parent.left
+                  anchors.right: removeDoseButton.left
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: Doses.clockLabel(doseRow.modelData.at) + " · " + Doses.medication(doseRow.modelData.med).label
+                    + " · " + (doseRow.doseState.phase === "over" ? "acabou às " : "até ")
+                    + Doses.clockLabel(doseRow.doseState.endsAt)
+                  color: Util.alpha(root.foreground, 0.8)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Button {
+                  id: removeDoseButton
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "×"
+                  tooltipText: "Remover esta dose"
+                  bordered: true
+                  foreground: Util.alpha(root.foreground, 0.7)
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  onClicked: root.removeDose(doseRow.modelData.at)
+                }
+              }
+            }
+          }
+
           // ---- Today, taken.
 
           Column {
             width: parent.width
             spacing: Style.space(10)
-            visible: root.takenToday
+            visible: root.takenSelectedMed
 
             Row {
               spacing: Style.space(10)
@@ -270,60 +341,6 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.heading
               font.bold: true
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(4)
-              visible: root.todayDoseCount > 1
-
-              Text {
-                textFormat: Text.PlainText
-                text: "Doses de hoje"
-                color: Util.alpha(root.foreground, 0.6)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Repeater {
-                model: root.todayDoses
-
-                Item {
-                  id: doseRow
-                  required property var modelData
-                  readonly property var doseState: Doses.doseEffect(modelData, root.now, root.durationOverride)
-                  width: parent.width
-                  height: Math.max(doseText.implicitHeight, removeDoseButton.implicitHeight)
-
-                  Text {
-                    id: doseText
-                    textFormat: Text.PlainText
-                    anchors.left: parent.left
-                    anchors.right: removeDoseButton.left
-                    anchors.rightMargin: Style.space(8)
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: Doses.clockLabel(doseRow.modelData.at) + " · " + Doses.medication(doseRow.modelData.med).label
-                      + " · " + (doseRow.doseState.phase === "over" ? "acabou às " : "até ")
-                      + Doses.clockLabel(doseRow.doseState.endsAt)
-                    color: Util.alpha(root.foreground, 0.8)
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-
-                  Button {
-                    id: removeDoseButton
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "×"
-                    tooltipText: "Remover esta dose"
-                    bordered: true
-                    foreground: Util.alpha(root.foreground, 0.7)
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.bodySmall
-                    onClicked: root.removeDose(doseRow.modelData.at)
-                  }
-                }
-              }
             }
 
             EffectCurve {
@@ -377,7 +394,7 @@ Panel {
               Button {
                 id: undoButton
                 anchors.right: parent.right
-                text: root.todayDoseCount > 1 ? "Desfazer última" : "Desfazer"
+                text: root.todayDoseCountForMed > 1 ? "Desfazer última" : "Desfazer"
                 iconText: String.fromCodePoint(0xF054C)
                 foreground: Util.alpha(root.foreground, 0.75)
                 fontFamily: root.fontFamily
@@ -423,16 +440,16 @@ Panel {
             }
           }
 
-          // ---- Today, not taken yet.
+          // ---- Today, not taken yet for the selected medication.
 
           Column {
             width: parent.width
             spacing: Style.space(10)
-            visible: root.canTake && root.storeValid && !root.takenToday
+            visible: root.canTake && root.storeValid && !root.takenSelectedMed
 
             Button {
               width: parent.width
-              text: "Tomei agora"
+              text: root.takenToday ? "Tomei agora · 1ª dose" : "Tomei agora"
               iconText: root.pillGlyph
               bordered: true
               foreground: root.overdue ? root.urgent : root.foreground
@@ -497,6 +514,7 @@ Panel {
 
             ExcuseChooser {
               width: parent.width
+              visible: !root.takenToday
               label: "Hoje não vou tomar:"
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -509,13 +527,13 @@ Panel {
           Column {
             width: parent.width
             spacing: Style.space(8)
-            visible: root.canTake && root.storeValid && root.takenToday && root.doseLimit > 1
+            visible: root.canTake && root.storeValid && root.takenSelectedMed && root.doseLimit > 1
 
             Text {
               textFormat: Text.PlainText
               width: parent.width
               text: root.doseCountLine
-              color: root.todayDoseCount > root.doseLimit ? root.urgent : Util.alpha(root.foreground, 0.65)
+              color: root.todayDoseCountForMed > root.doseLimit ? root.urgent : Util.alpha(root.foreground, 0.65)
               wrapMode: Text.WordWrap
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -524,7 +542,7 @@ Panel {
             Button {
               width: parent.width
               visible: root.canAddDose
-              text: "Tomei agora · " + Doses.doseOrdinal(root.todayDoseCount + 1) + " dose"
+              text: "Tomei agora · " + Doses.doseOrdinal(root.todayDoseCountForMed + 1) + " dose"
               iconText: root.pillGlyph
               bordered: true
               foreground: root.foreground
@@ -818,7 +836,7 @@ Panel {
           Text {
             textFormat: Text.PlainText
             width: parent.width
-            text: root.takenToday ? "−/+ ajusta a última dose · Esc fecha"
+            text: root.takenSelectedMed ? "−/+ ajusta a última dose · Esc fecha"
               : root.excusedToday ? "Esc fecha"
               : "Enter ou Espaço marca a dose · Esc fecha"
             color: Util.alpha(root.foreground, 0.4)

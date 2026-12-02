@@ -152,7 +152,9 @@ function parse(text) {
   }
 
   // Old files have no medication field. They default to Venvanse, which was
-  // the only medication the plugin knew about.
+  // the only medication the plugin knew about. A dose without a valid `med`
+  // is also legacy data and stays Venvanse, even if the active selection is
+  // another medication.
   var medicationId = isMedication(raw.medication) ? raw.medication : DEFAULT_MEDICATION
 
   var list = Array.isArray(raw.doses) ? raw.doses : []
@@ -160,7 +162,7 @@ function parse(text) {
   for (var i = 0; i < list.length; i++) {
     var at = Number(list[i] && list[i].at)
     if (!isFinite(at) || at <= EARLIEST_DOSE || at >= LATEST_DOSE) continue
-    var med = isMedication(list[i] && list[i].med) ? list[i].med : medicationId
+    var med = isMedication(list[i] && list[i].med) ? list[i].med : DEFAULT_MEDICATION
     doses.push({ at: Math.round(at), med: med })
   }
   doses.sort(function (a, b) { return a.at - b.at })
@@ -276,6 +278,76 @@ function withMedication(store, id) {
   return withStoreFields(store, { medication: id })
 }
 
+function dosesWithoutAt(doses, at) {
+  var list = []
+  for (var i = 0; i < doses.length; i++) {
+    if (doses[i].at !== at) list.push(doses[i])
+  }
+  return list
+}
+
+// Applies the difference between `base` and `next` to `latest`, the store
+// currently on disk. Two monitors can save independently without one
+// overwriting the other's dose or medication selection.
+function mergeStore(base, next, latest) {
+  var merged = withStoreFields(latest, {})
+  if (base.medication !== next.medication) merged.medication = next.medication
+
+  var baseDoses = {}
+  var nextDoses = {}
+  var i
+  for (i = 0; i < base.doses.length; i++) baseDoses[base.doses[i].at] = base.doses[i]
+  for (i = 0; i < next.doses.length; i++) nextDoses[next.doses[i].at] = next.doses[i]
+
+  var doses = latest.doses.slice()
+
+  // Doses this edit removed.
+  for (var removedAt in baseDoses) {
+    if (nextDoses[removedAt] !== undefined) continue
+    doses = dosesWithoutAt(doses, Number(removedAt))
+  }
+
+  // Doses this edit added, or whose medication changed.
+  for (var addedAt in nextDoses) {
+    var dose = nextDoses[addedAt]
+    var before = baseDoses[addedAt]
+    if (before === undefined) {
+      var exists = false
+      for (i = 0; i < doses.length; i++) {
+        if (doses[i].at === dose.at) {
+          exists = true
+          break
+        }
+      }
+      if (!exists) doses.push({ at: dose.at, med: dose.med })
+    } else if (before.med !== dose.med) {
+      for (i = 0; i < doses.length; i++) {
+        if (doses[i].at === dose.at) {
+          doses[i] = { at: dose.at, med: dose.med }
+          break
+        }
+      }
+    }
+  }
+
+  var excused = {}
+  for (var kept in latest.excused) excused[kept] = latest.excused[kept]
+  for (var removedDay in base.excused) {
+    if (next.excused[removedDay] === undefined) delete excused[removedDay]
+  }
+  for (var addedDay in next.excused) {
+    if (base.excused[addedDay] !== next.excused[addedDay]) excused[addedDay] = next.excused[addedDay]
+  }
+
+  if (base.remindedOn !== next.remindedOn) merged.remindedOn = next.remindedOn
+  if (base.lastCallOn !== next.lastCallOn) merged.lastCallOn = next.lastCallOn
+  if (base.endNotifiedAt !== next.endNotifiedAt) merged.endNotifiedAt = next.endNotifiedAt
+
+  merged.doses = sortedDoses(doses)
+  merged.excused = excused
+  return merged
+}
+
 function sortedDoses(doses) {
   return doses.slice().sort(function (a, b) { return a.at - b.at })
 }
@@ -297,12 +369,18 @@ function withDose(store, at, dayStartHour, med) {
 // Adds one more dose without touching the others. Two clicks within a few
 // minutes count as the same dose and are ignored, which keeps a double click
 // from recording two doses.
+function hasDoseNear(doses, at, ignoreAt) {
+  for (var i = 0; i < doses.length; i++) {
+    if (ignoreAt !== undefined && doses[i].at === ignoreAt) continue
+    if (Math.abs(doses[i].at - at) < DOSE_GUARD) return true
+  }
+  return false
+}
+
 function addDose(store, at, dayStartHour, med) {
   var when = Math.round(Number(at))
   if (!isFinite(when) || when <= EARLIEST_DOSE || when >= LATEST_DOSE) return store
-  for (var i = 0; i < store.doses.length; i++) {
-    if (Math.abs(store.doses[i].at - when) < DOSE_GUARD) return store
-  }
+  if (hasDoseNear(store.doses, when)) return store
   var medId = isMedication(med) ? med : (isMedication(store.medication) ? store.medication : DEFAULT_MEDICATION)
   var day = dayKey(when, dayStartHour)
   var doses = store.doses.concat([{ at: when, med: medId }])
@@ -366,12 +444,24 @@ function withoutDay(store, now, dayStartHour) {
   })
 }
 
-// Moves only the last dose of today. Clamped to now and to the day start.
-function shiftToday(store, now, dayStartHour, deltaMinutes) {
-  var dose = latestDoseForDay(store.doses, now, dayStartHour)
+// Moves one dose. Clamped to now and to the day start. A destination that
+// would collide with another dose is rejected, so timestamps stay unique and
+// removing one dose never removes two.
+function shiftDose(store, doseAt, now, dayStartHour, deltaMinutes) {
+  var dose = null
+  for (var i = 0; i < store.doses.length; i++) {
+    if (store.doses[i].at === doseAt) {
+      dose = store.doses[i]
+      break
+    }
+  }
   if (!dose) return store
+
   var at = Math.min(now, dose.at + deltaMinutes * MINUTE)
+  if (at === dose.at) return store
   if (dayKey(at, dayStartHour) !== dayKey(now, dayStartHour)) return store
+  if (hasDoseNear(store.doses, at, dose.at)) return store
+
   var doses = store.doses.map(function (d) {
     return d.at === dose.at ? { at: Math.round(at), med: d.med } : d
   })
@@ -379,6 +469,13 @@ function shiftToday(store, now, dayStartHour, deltaMinutes) {
     doses: sortedDoses(doses),
     endNotifiedAt: store.endNotifiedAt === dose.at ? Math.round(at) : store.endNotifiedAt
   })
+}
+
+// Moves only the last dose of today.
+function shiftToday(store, now, dayStartHour, deltaMinutes) {
+  var dose = latestDoseForDay(store.doses, now, dayStartHour)
+  if (!dose) return store
+  return shiftDose(store, dose.at, now, dayStartHour, deltaMinutes)
 }
 
 // "07:30" for the current day. Returns -1 for bad input or a future time.
@@ -711,6 +808,18 @@ function clockMinutes(value, fallback) {
   var match = /^(\d{1,2}):(\d{2})$/.exec(String(value === undefined || value === null ? "" : value).trim())
   if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return fallback
   return Number(match[1]) * 60 + Number(match[2])
+}
+
+// Resolves the optional shell.json overrides against a medication profile. If
+// the resulting pair is invalid (end at or before start), the profile pair is
+// restored together, so a start override cannot leave the end behind.
+function windowPair(startValue, endValue, profile, dayStartHour) {
+  var start = clockMinutes(startValue, profile.windowStart)
+  var end = clockMinutes(endValue, profile.windowEnd)
+  if (dayMinutes(end, dayStartHour) <= dayMinutes(start, dayStartHour)) {
+    return { start: profile.windowStart, end: profile.windowEnd }
+  }
+  return { start: start, end: end }
 }
 
 function inWindow(minutes, windowStart, windowEnd, dayStartHour) {

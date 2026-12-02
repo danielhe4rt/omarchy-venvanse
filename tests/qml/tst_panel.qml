@@ -20,19 +20,30 @@ Rectangle {
     readonly property string medicationId: store.medication
     readonly property var medicationProfile: Doses.medication(medicationId)
     readonly property var todayDoses: Doses.dosesForDay(store.doses, now, dayStartHour)
-    readonly property var todayDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
+    readonly property var todayDosesForMed: {
+      var list = []
+      for (var i = 0; i < todayDoses.length; i++) {
+        if (todayDoses[i].med === medicationId) list.push(todayDoses[i])
+      }
+      return list
+    }
+    readonly property var todayDose: todayDosesForMed.length > 0 ? todayDosesForMed[todayDosesForMed.length - 1] : null
+    readonly property var latestDose: todayDoses.length > 0 ? todayDoses[todayDoses.length - 1] : null
     readonly property int todayDoseCount: todayDoses.length
-    readonly property bool takenToday: todayDose !== null
+    readonly property int todayDoseCountForMed: todayDosesForMed.length
+    readonly property bool takenToday: todayDoseCount > 0
+    readonly property bool takenSelectedMed: todayDose !== null
     readonly property real durationOverride: 0
     readonly property real activeMedDurationHours: medicationProfile.durationHours
-    readonly property real durationHours: todayDose ? Doses.doseDurationHours(todayDose, 0) : activeMedDurationHours
+    readonly property real durationHours: takenSelectedMed ? Doses.doseDurationHours(todayDose, 0) : activeMedDurationHours
     readonly property int windowStart: medicationProfile.windowStart
     readonly property int windowEnd: medicationProfile.windowEnd
     readonly property string windowLabel: Doses.minutesLabel(windowStart) + "–" + Doses.minutesLabel(windowEnd)
     readonly property string windowPhase: Doses.windowPhase(now, windowStart, windowEnd, dayStartHour)
     readonly property int minutesToWindowEnd: Doses.minutesUntil(now, windowEnd, dayStartHour)
-    readonly property bool takenInWindow: takenToday && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
-    readonly property var effect: todayDose ? Doses.doseEffect(todayDose, now, 0) : null
+    readonly property bool takenInWindow: takenSelectedMed && Doses.inWindow(Doses.minutesOfDay(todayDose.at), windowStart, windowEnd, dayStartHour)
+    readonly property var effect: takenSelectedMed ? Doses.doseEffect(todayDose, now, 0) : null
+    readonly property var latestEffect: latestDose ? Doses.doseEffect(latestDose, now, 0) : null
     readonly property string todayKey: Doses.dayKey(now, dayStartHour)
     readonly property string todayExcuse: !takenToday && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
     readonly property bool overdue: false
@@ -44,7 +55,7 @@ Rectangle {
       store = Doses.addDose(store, now - (Number(m) || 0) * Doses.MINUTE, dayStartHour, medicationId)
     }
     function shift(d) {}
-    function undo() { store = Doses.withoutLastDose(store, now, dayStartHour) }
+    function undo() { if (todayDose) store = Doses.removeDoseAt(store, todayDose.at) }
     function removeDose(at) { store = Doses.removeDoseAt(store, at) }
     function chooseMedication(id) { store = Doses.withMedication(store, id) }
     function excuse(day, reason) { store = Doses.withExcuse(store, day, reason, now, dayStartHour) }
@@ -195,6 +206,29 @@ Rectangle {
       compare(host.store.medication, "concerta")
       compare(p.durationHours, 12)
       compare(p.windowLabel, "07:00–11:00")
+
+      // Trocar de medicação depois de uma dose não bloqueia registrar a nova.
+      p.setMedication("venvanse")
+      host.store = Doses.parse(JSON.stringify({ doses: [] }))
+      p.take(0)
+      compare(p.takenToday, true)
+      compare(p.takenSelectedMed, true)
+
+      p.setMedication("concerta")
+      compare(p.takenToday, true)
+      compare(p.takenSelectedMed, false)
+      compare(p.todayDoseCount, 1)
+      compare(p.todayDoseCountForMed, 0)
+      compare(p.canAddDose, true)
+      verify(hasText("Tomei agora · 1ª dose"))
+      compare(p.metaLine, "ainda sem dose de Concerta hoje · última de Venvanse às 10:30")
+
+      p.take(60)
+      compare(p.todayDoseCount, 2)
+      compare(p.todayDoseCountForMed, 1)
+      compare(p.todayDose.med, "concerta")
+      compare(p.metaLine, "tomado às 09:30 · dentro da janela")
+      compare(p.canAddDose, false)
     }
   }
 }
