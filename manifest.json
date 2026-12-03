@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "he4rt.venvanse",
-  "name": "Venvanse",
-  "version": "1.1.0",
-  "author": "danielhe4rt",
+  "name": "Doses TDAH",
+  "version": "2.0.0",
+  "author": "dekolira",
   "license": "MIT",
-  "description": "Marca a dose diária do Venvanse (janela 08:00–13:00), mostra a curva de 10 h de efeito, o horário em que você mais toma e aceita dias justificados.",
+  "description": "Lembrete diário de medicação para TDAH com menu de escolha entre Venvanse, Concerta, Ritalina e Ritalina LA, curva de efeito, múltiplas doses por dia e dias justificados.",
   "kinds": [
     "bar-widget"
   ],
@@ -13,16 +13,13 @@
     "barWidget": "Widget.qml"
   },
   "barWidget": {
-    "displayName": "Venvanse",
-    "description": "Cápsula na barra. Mostra o tempo de efeito restante; o clique abre o painel e o botão direito marca a dose.",
+    "displayName": "Doses TDAH",
+    "description": "Cápsula na barra com o efeito restante. O painel tem o menu de medicação, a curva de efeito e o histórico; o botão direito marca a dose.",
     "category": "Health",
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "durationHours": 10,
       "dayStartHour": 4,
-      "windowStart": "08:00",
-      "windowEnd": "13:00",
       "remind": true,
       "notifyEffectEnd": true,
       "celebration": true,
@@ -31,15 +28,6 @@
     },
     "schema": [
       {
-        "key": "durationHours",
-        "type": "number",
-        "label": "Duração do efeito (horas)",
-        "min": 1,
-        "max": 16,
-        "step": 0.5,
-        "defaultValue": 10
-      },
-      {
         "key": "dayStartHour",
         "type": "number",
         "label": "Hora em que o dia vira (doses antes dela contam para o dia anterior)",
@@ -47,18 +35,6 @@
         "max": 12,
         "step": 1,
         "defaultValue": 4
-      },
-      {
-        "key": "windowStart",
-        "type": "string",
-        "label": "Início da janela da dose (HH:MM)",
-        "defaultValue": "08:00"
-      },
-      {
-        "key": "windowEnd",
-        "type": "string",
-        "label": "Fim da janela da dose (HH:MM)",
-        "defaultValue": "13:00"
       },
       {
         "key": "remind",

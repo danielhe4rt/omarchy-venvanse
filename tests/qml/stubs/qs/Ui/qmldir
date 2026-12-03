@@ -6,4 +6,5 @@ PanelHero 1.0 PanelHero.qml
 PanelSeparator 1.0 PanelSeparator.qml
 PanelSectionHeader 1.0 PanelSectionHeader.qml
 Button 1.0 Button.qml
+Dropdown 1.0 Dropdown.qml
 OverlayWindow 1.0 OverlayWindow.qml
