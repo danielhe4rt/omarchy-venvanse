@@ -289,7 +289,14 @@ function dosesWithoutAt(doses, at) {
 // Applies the difference between `base` and `next` to `latest`, the store
 // currently on disk. Two monitors can save independently without one
 // overwriting the other's dose or medication selection.
-function mergeStore(base, next, latest) {
+//
+// A single removed timestamp plus a single added timestamp is treated as an
+// adjustment of one dose, not as an unrelated removal and addition. That keeps
+// concurrent adjustments of the same dose down to one record: if another
+// monitor already moved or removed it, this edit is rejected instead of adding
+// a second copy. `rejected` lets the caller avoid reporting success for a dose
+// that lost the race.
+function mergeStoreResult(base, next, latest) {
   var merged = withStoreFields(latest, {})
   if (base.medication !== next.medication) merged.medication = next.medication
 
@@ -299,31 +306,71 @@ function mergeStore(base, next, latest) {
   for (i = 0; i < base.doses.length; i++) baseDoses[base.doses[i].at] = base.doses[i]
   for (i = 0; i < next.doses.length; i++) nextDoses[next.doses[i].at] = next.doses[i]
 
-  var doses = latest.doses.slice()
-
-  // Doses this edit removed.
-  for (var removedAt in baseDoses) {
-    if (nextDoses[removedAt] !== undefined) continue
-    doses = dosesWithoutAt(doses, Number(removedAt))
+  var removedKeys = []
+  var addedKeys = []
+  var key
+  for (key in baseDoses) {
+    if (nextDoses[key] === undefined) removedKeys.push(key)
+  }
+  for (key in nextDoses) {
+    if (baseDoses[key] === undefined) addedKeys.push(key)
   }
 
-  // Doses this edit added, or whose medication changed.
-  for (var addedAt in nextDoses) {
-    var dose = nextDoses[addedAt]
-    var before = baseDoses[addedAt]
-    if (before === undefined) {
+  var doses = latest.doses.slice()
+  var rejected = false
+
+  if (removedKeys.length === 1 && addedKeys.length === 1) {
+    // One dose was adjusted. Move it only while the original is still on disk.
+    var oldAt = Number(removedKeys[0])
+    var movedDose = nextDoses[addedKeys[0]]
+    var stillThere = false
+    for (i = 0; i < doses.length; i++) {
+      if (doses[i].at === oldAt) {
+        stillThere = true
+        break
+      }
+    }
+    if (!stillThere) {
+      rejected = true
+    } else {
+      var rest = dosesWithoutAt(doses, oldAt)
+      if (hasDoseNear(rest, movedDose.at)) {
+        rejected = true
+      } else {
+        doses = rest.concat([{ at: movedDose.at, med: movedDose.med }])
+      }
+    }
+  } else {
+    // Doses this edit removed.
+    for (i = 0; i < removedKeys.length; i++) doses = dosesWithoutAt(doses, Number(removedKeys[i]))
+
+    // Doses this edit added. Reject an addition that lands within DOSE_GUARD
+    // of a dose another monitor just added.
+    for (i = 0; i < addedKeys.length; i++) {
+      var dose = nextDoses[addedKeys[i]]
       var exists = false
-      for (i = 0; i < doses.length; i++) {
-        if (doses[i].at === dose.at) {
+      for (var j = 0; j < doses.length; j++) {
+        if (doses[j].at === dose.at) {
           exists = true
           break
         }
       }
-      if (!exists) doses.push({ at: dose.at, med: dose.med })
-    } else if (before.med !== dose.med) {
-      for (i = 0; i < doses.length; i++) {
-        if (doses[i].at === dose.at) {
-          doses[i] = { at: dose.at, med: dose.med }
+      if (exists) continue
+      if (hasDoseNear(doses, dose.at)) {
+        rejected = true
+      } else {
+        doses.push({ at: dose.at, med: dose.med })
+      }
+    }
+
+    // Doses whose medication changed in place.
+    for (i = 0; i < next.doses.length; i++) {
+      var changed = next.doses[i]
+      var before = baseDoses[changed.at]
+      if (before === undefined || before.med === changed.med) continue
+      for (var k = 0; k < doses.length; k++) {
+        if (doses[k].at === changed.at) {
+          doses[k] = { at: changed.at, med: changed.med }
           break
         }
       }
@@ -343,9 +390,15 @@ function mergeStore(base, next, latest) {
   if (base.lastCallOn !== next.lastCallOn) merged.lastCallOn = next.lastCallOn
   if (base.endNotifiedAt !== next.endNotifiedAt) merged.endNotifiedAt = next.endNotifiedAt
 
+  if (rejected) return { store: withStoreFields(latest, {}), rejected: true }
+
   merged.doses = sortedDoses(doses)
   merged.excused = excused
-  return merged
+  return { store: merged, rejected: false }
+}
+
+function mergeStore(base, next, latest) {
+  return mergeStoreResult(base, next, latest).store
 }
 
 function sortedDoses(doses) {
@@ -803,6 +856,7 @@ function stats(doses, now, dayStartHour, windowStart, windowEnd, excused, medica
 // (08:00–13:00 by default): later, the 10 h effect runs into the night.
 
 var CLOSING_MINUTES = 60
+var MAX_WINDOW_MINUTES = 16 * 60
 
 function clockMinutes(value, fallback) {
   var match = /^(\d{1,2}):(\d{2})$/.exec(String(value === undefined || value === null ? "" : value).trim())
@@ -810,21 +864,31 @@ function clockMinutes(value, fallback) {
   return Number(match[1]) * 60 + Number(match[2])
 }
 
-// Resolves the optional shell.json overrides against a medication profile. If
-// the resulting pair is invalid (end at or before start), the profile pair is
-// restored together, so a start override cannot leave the end behind.
-function windowPair(startValue, endValue, profile, dayStartHour) {
+// Resolves the optional shell.json overrides against a medication profile. A
+// window may cross midnight (or the configured day start), so end before start
+// is valid as long as the window is not empty and not absurdly long. A pair
+// longer than 16 h is almost certainly a start override left behind by a
+// shorter profile, and the whole profile pair is restored.
+function windowPair(startValue, endValue, profile) {
   var start = clockMinutes(startValue, profile.windowStart)
   var end = clockMinutes(endValue, profile.windowEnd)
-  if (dayMinutes(end, dayStartHour) <= dayMinutes(start, dayStartHour)) {
+  var length = (end - start + 1440) % 1440
+  if (length === 0 || length > MAX_WINDOW_MINUTES) {
     return { start: profile.windowStart, end: profile.windowEnd }
   }
   return { start: start, end: end }
 }
 
+// `dayStartHour` can split a clock window (07:00–16:00 with the day starting
+// at 08:00), so the relative bounds wrap. Treat start > end as the part of the
+// logical day that runs from the start through midnight and on to the end.
 function inWindow(minutes, windowStart, windowEnd, dayStartHour) {
   var relative = dayMinutes(minutes, dayStartHour)
-  return relative >= dayMinutes(windowStart, dayStartHour) && relative < dayMinutes(windowEnd, dayStartHour)
+  var start = dayMinutes(windowStart, dayStartHour)
+  var end = dayMinutes(windowEnd, dayStartHour)
+  if (start === end) return false
+  if (start < end) return relative >= start && relative < end
+  return relative >= start || relative < end
 }
 
 // "early" before the window, "open" inside it, "closing" in its last hour,
@@ -833,14 +897,28 @@ function windowPhase(now, windowStart, windowEnd, dayStartHour) {
   var current = dayMinutes(minutesOfDay(now), dayStartHour)
   var start = dayMinutes(windowStart, dayStartHour)
   var end = dayMinutes(windowEnd, dayStartHour)
-  if (current < start) return "early"
-  if (current >= end) return "late"
-  if (end - current <= CLOSING_MINUTES) return "closing"
-  return "open"
+  if (start === end) return "late"
+
+  var crossing = start > end
+  var inside = crossing ? (current >= start || current < end) : (current >= start && current < end)
+  if (inside) {
+    var untilEnd = (end - current + 1440) % 1440
+    if (untilEnd <= CLOSING_MINUTES) return "closing"
+    return "open"
+  }
+
+  if (!crossing) return current < start ? "early" : "late"
+
+  // In the gap between end and start, the side closer in time says whether the
+  // window just ended or is about to open.
+  var sinceEnd = (current - end + 1440) % 1440
+  var untilStart = (start - current + 1440) % 1440
+  return sinceEnd <= untilStart ? "late" : "early"
 }
 
 function minutesUntil(now, targetMinutes, dayStartHour) {
-  return dayMinutes(targetMinutes, dayStartHour) - dayMinutes(minutesOfDay(now), dayStartHour)
+  var diff = dayMinutes(targetMinutes, dayStartHour) - dayMinutes(minutesOfDay(now), dayStartHour)
+  return (diff + 1440) % 1440
 }
 
 // ---- Labels.

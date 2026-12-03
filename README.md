@@ -114,7 +114,7 @@ A duração e a janela vêm do perfil da medicação escolhida. Se você quiser 
 | `windowStart` | `"07:30"` | Força o início da janela da dose |
 | `windowEnd` | `"11:30"` | Força o fim da janela da dose |
 
-Essas três chaves são globais: valem para a medicação ativa e continuam valendo quando você troca de perfil. Se você configurou alguma delas na versão antiga e quer que a duração/janela do menu volte a mandar, apague a chave do `shell.json`.
+Essas três chaves são globais: valem para a medicação ativa e continuam valendo quando você troca de perfil. Se você configurou alguma delas na versão antiga e quer que a duração/janela do menu volte a mandar, apague a chave do `shell.json`. Janelas que cruzam a meia-noite (por exemplo, `22:00`–`02:00`) também são aceitas.
 
 Para editar os perfis de verdade (duração e janela por medicação), o lugar é a lista `MEDICATIONS` no começo de `Doses.js`.
 
@@ -127,7 +127,7 @@ Tudo também funciona por comando, bom pra amarrar num atalho:
 ```bash
 omarchy-shell he4rt.venvanse take                    # marca a dose agora
 omarchy-shell he4rt.venvanse takeAt 09:30            # marca num horário de hoje
-omarchy-shell he4rt.venvanse undo                    # desfaz a última dose de hoje
+omarchy-shell he4rt.venvanse undo                    # desfaz a última dose de hoje da medicação selecionada
 omarchy-shell he4rt.venvanse medication              # mostra a medicação ativa
 omarchy-shell he4rt.venvanse setMedication concerta  # troca a medicação
 omarchy-shell he4rt.venvanse excuse sick             # justifica hoje

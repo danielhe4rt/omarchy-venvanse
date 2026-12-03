@@ -28,22 +28,55 @@ Item {
     return relative * (barWidth + gap)
   }
 
-  Rectangle {
+  readonly property real windowStartX: slotX(windowStart)
+  readonly property real windowEndX: slotX(windowEnd)
+  readonly property bool windowCrosses: windowEndX < windowStartX
+
+  Item {
     id: windowBand
-    x: root.slotX(root.windowStart) - root.gap / 2
-    width: root.slotX(root.windowEnd) - root.slotX(root.windowStart)
+    x: 0
     y: -Style.space(4)
+    width: root.width
     height: root.barsHeight + Style.space(4)
-    radius: Style.space(3)
-    color: Util.alpha(root.accent, 0.1)
-    border.width: Math.max(1, Style.space(1))
-    border.color: Util.alpha(root.accent, 0.35)
+
+    Rectangle {
+      visible: !root.windowCrosses
+      x: root.windowStartX - root.gap / 2
+      width: root.windowEndX - root.windowStartX
+      height: parent.height
+      radius: Style.space(3)
+      color: Util.alpha(root.accent, 0.1)
+      border.width: Math.max(1, Style.space(1))
+      border.color: Util.alpha(root.accent, 0.35)
+    }
+
+    Rectangle {
+      visible: root.windowCrosses
+      x: root.windowStartX - root.gap / 2
+      width: root.width - root.windowStartX + root.gap / 2
+      height: parent.height
+      radius: Style.space(3)
+      color: Util.alpha(root.accent, 0.1)
+      border.width: Math.max(1, Style.space(1))
+      border.color: Util.alpha(root.accent, 0.35)
+    }
+
+    Rectangle {
+      visible: root.windowCrosses
+      x: 0
+      width: root.windowEndX
+      height: parent.height
+      radius: Style.space(3)
+      color: Util.alpha(root.accent, 0.1)
+      border.width: Math.max(1, Style.space(1))
+      border.color: Util.alpha(root.accent, 0.35)
+    }
 
     Text {
+      visible: !root.windowCrosses
+      x: root.windowStartX + (root.windowEndX - root.windowStartX) / 2 - implicitWidth / 2
+      y: Style.space(2)
       textFormat: Text.PlainText
-      anchors.top: parent.top
-      anchors.topMargin: Style.space(2)
-      anchors.horizontalCenter: parent.horizontalCenter
       text: "janela"
       color: Util.alpha(root.accent, 0.8)
       font.family: root.fontFamily

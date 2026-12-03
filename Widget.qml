@@ -23,7 +23,7 @@ BarWidget {
   readonly property var medicationProfile: Doses.medication(store.medication)
   readonly property string medicationId: medicationProfile.id
   readonly property var resolvedWindow: Doses.windowPair(
-    setting("windowStart", null), setting("windowEnd", null), medicationProfile, dayStartHour)
+    setting("windowStart", null), setting("windowEnd", null), medicationProfile)
   readonly property int windowStart: resolvedWindow.start
   readonly property int windowEnd: resolvedWindow.end
   readonly property real activeMedDurationHours: durationOverride > 0 ? durationOverride : medicationProfile.durationHours
@@ -42,6 +42,7 @@ BarWidget {
   property var store: Doses.emptyStore()
   property bool loaded: false
   property double now: Date.now()
+  property var celebrationDose: null
 
   property var themeColors: ({})
   readonly property string popColor: Theme.pop(themeColors, String(Commons.Color.accent), String(Commons.Color.foreground))
@@ -132,10 +133,11 @@ BarWidget {
     var persisted = persistedStore()
     if (!persisted.valid) return false
     var latest = persisted.store || root.store
-    var merged = Doses.mergeStore(root.store, next, latest)
-    root.store = merged
+    var result = Doses.mergeStoreResult(root.store, next, latest)
+    root.store = result.store
     root.now = Date.now()
-    storeFile.setText(Doses.serialize(merged))
+    if (result.rejected) return false
+    storeFile.setText(Doses.serialize(result.store))
     return true
   }
 
@@ -188,10 +190,12 @@ BarWidget {
   function recordDose(at) {
     if (!root.loaded || !root.store.valid) return false
     var firstDoseToday = !root.takenToday
-    var next = Doses.addDose(root.store, at, root.dayStartHour, root.medicationId)
+    var medId = root.medicationId
+    var when = Math.round(Number(at))
+    var next = Doses.addDose(root.store, at, root.dayStartHour, medId)
     if (next === root.store) return false
     if (!save(next)) return false
-    if (firstDoseToday) celebrate()
+    if (firstDoseToday) celebrate({ at: when, med: medId })
     return true
   }
 
@@ -226,10 +230,14 @@ BarWidget {
     save(Doses.withoutExcuse(root.store, day))
   }
 
-  function celebrate() {
+  function celebrate(dose) {
+    var recorded = dose || root.todayDose
+    var recordedEffect = recorded ? Doses.doseEffect(recorded, Date.now(), root.durationOverride) : root.effect
+    var label = recorded ? Doses.medication(recorded.med).label : root.medicationProfile.label
+    root.celebrationDose = recorded
     var celebrationAllowed = root.celebrationEnabled && Style.duration(100) > 0
     if (!celebrationAllowed) {
-      notify("normal", root.medicationProfile.label + " tomado", "Foco até " + Doses.clockLabel(root.effect ? root.effect.endsAt : Date.now()) + ".", false)
+      notify("normal", label + " tomado", "Foco até " + Doses.clockLabel(recordedEffect ? recordedEffect.endsAt : Date.now()) + ".", false)
       return
     }
     celebrationLoader.active = true
@@ -239,8 +247,10 @@ BarWidget {
   function startCelebration() {
     var item = celebrationLoader.item
     if (!item) return
-    item.endsLabel = root.effect ? Doses.clockLabel(root.effect.endsAt) : ""
-    item.durationHours = root.durationHours
+    var recorded = root.celebrationDose
+    var recordedEffect = recorded ? Doses.doseEffect(recorded, Date.now(), root.durationOverride) : root.effect
+    item.endsLabel = recordedEffect ? Doses.clockLabel(recordedEffect.endsAt) : ""
+    item.durationHours = recorded ? Doses.doseDurationHours(recorded, root.durationOverride) : root.durationHours
     item.streak = root.stats.streak
     item.fontFamily = root.bar ? root.bar.fontFamily : Style.font.family
     item.pop = root.popColor
