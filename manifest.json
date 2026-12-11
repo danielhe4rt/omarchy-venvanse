@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "he4rt.venvanse",
   "name": "Venvanse",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "danielhe4rt",
   "license": "MIT",
-  "description": "Marca a dose diária do Venvanse (janela 08:00–13:00), mostra a curva de 10 h de efeito, o horário em que você mais toma e aceita dias justificados.",
+  "description": "Marca a dose diária do Venvanse (janela 08:00–13:00), mostra a curva de 10 h de efeito, registra laboratório e efeitos colaterais diários e resume a semana por laboratório.",
   "kinds": [
     "bar-widget"
   ],
@@ -27,7 +27,8 @@
       "notifyEffectEnd": true,
       "celebration": true,
       "sound": true,
-      "showCountdown": true
+      "showCountdown": true,
+      "checkinReminder": false
     },
     "schema": [
       {
@@ -89,6 +90,12 @@
         "type": "boolean",
         "label": "Mostrar o tempo restante na barra",
         "defaultValue": true
+      },
+      {
+        "key": "checkinReminder",
+        "type": "boolean",
+        "label": "Convidar para o check-in de efeitos quando o efeito acabar",
+        "defaultValue": false
       }
     ]
   }

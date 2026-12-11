@@ -5,6 +5,10 @@ var HOUR = 60 * MINUTE
 var DAY = 24 * HOUR
 var MAX_DOSES = 5000
 var MAX_REASON_LENGTH = 40
+var MAX_LAB_LENGTH = 40
+var MAX_BATCH_LENGTH = 40
+var MAX_NOTE_LENGTH = 280
+var MIN_LAB_DAYS = 7
 var EARLIEST_DOSE = Date.UTC(2000, 0, 1)
 var LATEST_DOSE = Date.UTC(2100, 0, 1)
 
@@ -28,8 +32,31 @@ function pad(n) {
 }
 
 function emptyStore() {
-  return { valid: true, doses: [], excused: {}, remindedOn: "", lastCallOn: "", endNotifiedOn: "" }
+  return { valid: true, doses: [], excused: {}, checkins: {}, remindedOn: "", lastCallOn: "", endNotifiedOn: "", checkinNotifiedOn: "" }
 }
+
+// Daily check-in catalogs. Intensities are 0 (none) to 3 (strong). Benefits
+// are recorded too, so the weekly view does not only show costs.
+var SIDE_EFFECTS = [
+  { id: "appetiteLoss", label: "Falta de apetite" },
+  { id: "dryMouth", label: "Boca seca" },
+  { id: "headache", label: "Dor de cabeça" },
+  { id: "anxiety", label: "Ansiedade" },
+  { id: "irritability", label: "Irritabilidade" },
+  { id: "palpitations", label: "Palpitação" },
+  { id: "sweating", label: "Suor" },
+  { id: "tremor", label: "Tremor" },
+  { id: "nausea", label: "Náusea / dor abdominal" },
+  { id: "insomnia", label: "Dificuldade para dormir" },
+  { id: "crash", label: "Crash no fim do efeito" }
+]
+
+var BENEFITS = [
+  { id: "focus", label: "Foco" },
+  { id: "energy", label: "Disposição" }
+]
+
+var COMMON_LABS = ["Takeda", "EMS", "Eurofarma", "Pharlab", "Nova Química"]
 
 function isDayKey(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -41,6 +68,62 @@ function isCalendarDay(value) {
 
 function cleanReason(value) {
   return typeof value === "string" ? value.trim().slice(0, MAX_REASON_LENGTH) : ""
+}
+
+function cleanText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : ""
+}
+
+function cleanScore(value) {
+  var score = Math.round(Number(value))
+  return isFinite(score) && score >= 0 && score <= 3 ? score : null
+}
+
+function cleanDoseMg(value) {
+  var mg = Number(value)
+  return isFinite(mg) && mg > 0 && mg <= 200 ? Math.round(mg * 10) / 10 : null
+}
+
+function cleanDose(raw) {
+  var at = Number(raw && raw.at)
+  if (!isFinite(at) || at <= EARLIEST_DOSE || at >= LATEST_DOSE) return null
+  var dose = { at: Math.round(at) }
+  var lab = cleanText(raw.lab, MAX_LAB_LENGTH)
+  var batch = cleanText(raw.batch, MAX_BATCH_LENGTH)
+  var doseMg = cleanDoseMg(raw.doseMg)
+  if (lab !== "") dose.lab = lab
+  if (doseMg !== null) dose.doseMg = doseMg
+  if (batch !== "") dose.batch = batch
+  return dose
+}
+
+function cleanScores(raw, catalog) {
+  var scores = {}
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return scores
+  for (var i = 0; i < catalog.length; i++) {
+    var score = cleanScore(raw[catalog[i].id])
+    if (score !== null) scores[catalog[i].id] = score
+  }
+  return scores
+}
+
+function cleanCheckin(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  var checkin = {
+    effects: cleanScores(raw.effects, SIDE_EFFECTS),
+    benefits: cleanScores(raw.benefits, BENEFITS)
+  }
+  var sleepHours = Number(raw.sleepHours)
+  if (isFinite(sleepHours) && sleepHours >= 0 && sleepHours <= 24) checkin.sleepHours = Math.round(sleepHours * 10) / 10
+  if (raw.caffeine === "none" || raw.caffeine === "some" || raw.caffeine === "much") checkin.caffeine = raw.caffeine
+  if (typeof raw.ateBefore === "boolean") checkin.ateBefore = raw.ateBefore
+  if (typeof raw.exercised === "boolean") checkin.exercised = raw.exercised
+  if (typeof raw.dayOff === "boolean") checkin.dayOff = raw.dayOff
+  var note = cleanText(raw.note, MAX_NOTE_LENGTH)
+  if (note !== "") checkin.note = note
+  var updatedAt = Number(raw.updatedAt)
+  if (isFinite(updatedAt) && updatedAt > EARLIEST_DOSE && updatedAt < LATEST_DOSE) checkin.updatedAt = Math.round(updatedAt)
+  return checkin
 }
 
 function parse(text) {
@@ -64,8 +147,8 @@ function parse(text) {
   var list = Array.isArray(raw.doses) ? raw.doses : []
   var doses = []
   for (var i = 0; i < list.length; i++) {
-    var at = Number(list[i] && list[i].at)
-    if (isFinite(at) && at > EARLIEST_DOSE && at < LATEST_DOSE) doses.push({ at: Math.round(at) })
+    var dose = cleanDose(list[i])
+    if (dose) doses.push(dose)
   }
   doses.sort(function (a, b) { return a.at - b.at })
   if (doses.length > MAX_DOSES) doses = doses.slice(doses.length - MAX_DOSES)
@@ -77,24 +160,35 @@ function parse(text) {
     if (isCalendarDay(day) && reason !== "") excused[day] = reason
   }
 
+  var rawCheckins = raw.checkins && typeof raw.checkins === "object" && !Array.isArray(raw.checkins) ? raw.checkins : {}
+  var checkins = {}
+  for (var checkinDay in rawCheckins) {
+    var checkin = cleanCheckin(rawCheckins[checkinDay])
+    if (isCalendarDay(checkinDay) && checkin) checkins[checkinDay] = checkin
+  }
+
   return {
     valid: true,
     doses: doses,
     excused: excused,
+    checkins: checkins,
     remindedOn: isDayKey(raw.remindedOn) ? raw.remindedOn : "",
     lastCallOn: isDayKey(raw.lastCallOn) ? raw.lastCallOn : "",
-    endNotifiedOn: isDayKey(raw.endNotifiedOn) ? raw.endNotifiedOn : ""
+    endNotifiedOn: isDayKey(raw.endNotifiedOn) ? raw.endNotifiedOn : "",
+    checkinNotifiedOn: isDayKey(raw.checkinNotifiedOn) ? raw.checkinNotifiedOn : ""
   }
 }
 
 function serialize(store) {
   return JSON.stringify({
-    version: 1,
+    version: 2,
     doses: store.doses,
     excused: store.excused,
+    checkins: store.checkins || {},
     remindedOn: store.remindedOn,
     lastCallOn: store.lastCallOn,
-    endNotifiedOn: store.endNotifiedOn
+    endNotifiedOn: store.endNotifiedOn,
+    checkinNotifiedOn: store.checkinNotifiedOn || ""
   }, null, 2) + "\n"
 }
 
@@ -145,20 +239,103 @@ function withStoreFields(store, fields) {
     valid: store.valid,
     doses: store.doses,
     excused: store.excused,
+    checkins: store.checkins || {},
     remindedOn: store.remindedOn,
     lastCallOn: store.lastCallOn,
-    endNotifiedOn: store.endNotifiedOn
+    endNotifiedOn: store.endNotifiedOn,
+    checkinNotifiedOn: store.checkinNotifiedOn || ""
   }
   for (var key in fields) next[key] = fields[key]
   return next
 }
 
-function withDose(store, at, dayStartHour) {
+function lastDoseDefaults(doses) {
+  for (var i = doses.length - 1; i >= 0; i--) {
+    if (doses[i].lab || doses[i].doseMg || doses[i].batch) {
+      return { lab: doses[i].lab || "", doseMg: doses[i].doseMg || null, batch: doses[i].batch || "" }
+    }
+  }
+  return { lab: "", doseMg: null, batch: "" }
+}
+
+function withDose(store, at, dayStartHour, details) {
   var day = dayKey(at, dayStartHour)
+  var existing = null
+  for (var i = store.doses.length - 1; i >= 0; i--) {
+    if (dayKey(store.doses[i].at, dayStartHour) === day) existing = store.doses[i]
+  }
+  var defaults = existing || lastDoseDefaults(store.doses)
+  var merged = {
+    at: Math.round(at),
+    lab: details && details.lab !== undefined ? details.lab : defaults.lab,
+    doseMg: details && details.doseMg !== undefined ? details.doseMg : defaults.doseMg,
+    batch: details && details.batch !== undefined ? details.batch : defaults.batch
+  }
   var doses = store.doses.filter(function (d) { return dayKey(d.at, dayStartHour) !== day })
-  doses.push({ at: Math.round(at) })
+  doses.push(cleanDose(merged))
   doses.sort(function (a, b) { return a.at - b.at })
   return withStoreFields(store, { doses: doses, excused: excusedWithout(store.excused, day) })
+}
+
+// Updates lab / dose / batch on an existing day without moving the dose.
+function withDoseDetails(store, day, details, dayStartHour) {
+  var found = false
+  var doses = store.doses.map(function (dose) {
+    if (dayKey(dose.at, dayStartHour) !== day) return dose
+    found = true
+    return cleanDose({
+      at: dose.at,
+      lab: details.lab !== undefined ? details.lab : dose.lab,
+      doseMg: details.doseMg !== undefined ? details.doseMg : dose.doseMg,
+      batch: details.batch !== undefined ? details.batch : dose.batch
+    })
+  })
+  return found ? withStoreFields(store, { doses: doses }) : store
+}
+
+// One check-in per day. Partial updates merge, so tapping one effect does not
+// erase the others. A day without a check-in stays missing, never zero.
+function withCheckin(store, day, patch, now) {
+  if (!isCalendarDay(day)) return store
+  var current = cleanCheckin((store.checkins || {})[day]) || { effects: {}, benefits: {} }
+  var merged = {
+    effects: current.effects,
+    benefits: current.benefits,
+    sleepHours: current.sleepHours,
+    caffeine: current.caffeine,
+    ateBefore: current.ateBefore,
+    exercised: current.exercised,
+    dayOff: current.dayOff,
+    note: current.note,
+    updatedAt: now
+  }
+  if (patch.effects) {
+    merged.effects = {}
+    for (var effectId in current.effects) merged.effects[effectId] = current.effects[effectId]
+    for (var nextEffectId in patch.effects) merged.effects[nextEffectId] = patch.effects[nextEffectId]
+  }
+  if (patch.benefits) {
+    merged.benefits = {}
+    for (var benefitId in current.benefits) merged.benefits[benefitId] = current.benefits[benefitId]
+    for (var nextBenefitId in patch.benefits) merged.benefits[nextBenefitId] = patch.benefits[nextBenefitId]
+  }
+  var fields = ["sleepHours", "caffeine", "ateBefore", "exercised", "dayOff", "note"]
+  for (var i = 0; i < fields.length; i++) {
+    if (patch[fields[i]] !== undefined) merged[fields[i]] = patch[fields[i]]
+  }
+  var checkins = {}
+  for (var key in store.checkins || {}) checkins[key] = store.checkins[key]
+  checkins[day] = cleanCheckin(merged)
+  return withStoreFields(store, { checkins: checkins })
+}
+
+function withoutCheckin(store, day) {
+  if (!store.checkins || store.checkins[day] === undefined) return store
+  var checkins = {}
+  for (var key in store.checkins) {
+    if (key !== day) checkins[key] = store.checkins[key]
+  }
+  return withStoreFields(store, { checkins: checkins })
 }
 
 function excusedWithout(excused, day) {
@@ -488,6 +665,177 @@ function windowPhase(now, windowStart, windowEnd, dayStartHour) {
 
 function minutesUntil(now, targetMinutes, dayStartHour) {
   return dayMinutes(targetMinutes, dayStartHour) - dayMinutes(minutesOfDay(now), dayStartHour)
+}
+
+// ---- Weekly check-in summary and per-lab comparison.
+//
+// This only organizes the record. It never recommends changing lab or dose:
+// averages over few days are unstable, and sleep, caffeine, food and dose
+// timing usually explain more variation than the manufacturer.
+
+function scoreSummary(rows, catalog, group) {
+  return catalog.map(function (item) {
+    var total = 0
+    var count = 0
+    var moderateOrStrong = 0
+    for (var i = 0; i < rows.length; i++) {
+      var value = rows[i].checkin && rows[i].checkin[group] ? rows[i].checkin[group][item.id] : undefined
+      if (value === undefined) continue
+      total += value
+      count++
+      if (value >= 2) moderateOrStrong++
+    }
+    return {
+      id: item.id,
+      label: item.label,
+      days: count,
+      mean: count > 0 ? total / count : null,
+      moderateOrStrong: moderateOrStrong
+    }
+  })
+}
+
+function checkinRows(store, dayStartHour) {
+  var doseByDay = {}
+  for (var i = 0; i < store.doses.length; i++) {
+    doseByDay[dayKey(store.doses[i].at, dayStartHour)] = store.doses[i]
+  }
+  var rows = []
+  for (var day in store.checkins || {}) {
+    rows.push({ day: day, dose: doseByDay[day] || null, checkin: store.checkins[day] })
+  }
+  rows.sort(function (a, b) { return a.day < b.day ? -1 : 1 })
+  return rows
+}
+
+function weeklySummary(store, now, dayStartHour) {
+  var today = dayKey(now, dayStartHour)
+  var weekStart = shiftKey(today, -6)
+  var previousStart = shiftKey(today, -34)
+  var rows = checkinRows(store, dayStartHour)
+  var week = rows.filter(function (row) { return row.day >= weekStart && row.day <= today })
+  var previous = rows.filter(function (row) { return row.day >= previousStart && row.day < weekStart })
+
+  var effects = scoreSummary(week, SIDE_EFFECTS, "effects")
+  var previousEffects = scoreSummary(previous, SIDE_EFFECTS, "effects")
+  for (var i = 0; i < effects.length; i++) {
+    effects[i].previousMean = previousEffects[i].mean
+    effects[i].previousDays = previousEffects[i].days
+    effects[i].trend = effects[i].mean !== null && previousEffects[i].mean !== null
+      ? effects[i].mean - previousEffects[i].mean : null
+  }
+
+  var byLabMap = {}
+  for (var r = 0; r < rows.length; r++) {
+    var lab = rows[r].dose && rows[r].dose.lab ? rows[r].dose.lab : ""
+    if (lab === "") continue
+    if (!byLabMap[lab]) byLabMap[lab] = []
+    byLabMap[lab].push(rows[r])
+  }
+  var byLab = Object.keys(byLabMap).sort().map(function (lab) {
+    var labRows = byLabMap[lab]
+    return {
+      lab: lab,
+      days: labRows.length,
+      sufficient: labRows.length >= MIN_LAB_DAYS,
+      effects: scoreSummary(labRows, SIDE_EFFECTS, "effects"),
+      benefits: scoreSummary(labRows, BENEFITS, "benefits")
+    }
+  })
+
+  return {
+    today: today,
+    weekStart: weekStart,
+    checkinDays: week.length,
+    previousCheckinDays: previous.length,
+    effects: effects,
+    benefits: scoreSummary(week, BENEFITS, "benefits"),
+    byLab: byLab
+  }
+}
+
+function meanLabel(mean) {
+  return mean === null ? "–" : mean.toFixed(1).replace(".", ",")
+}
+
+function weeklyLines(summary) {
+  var lines = []
+  if (summary.checkinDays === 0) {
+    lines.push("Sem check-in nos últimos 7 dias. Registre como foi hoje para o resumo aparecer.")
+    return lines
+  }
+  lines.push("Check-ins na semana: " + summary.checkinDays + " de 7 dias.")
+  var ranked = summary.effects.filter(function (effect) { return effect.days > 0 })
+    .sort(function (a, b) { return b.mean - a.mean })
+  for (var i = 0; i < Math.min(4, ranked.length); i++) {
+    var effect = ranked[i]
+    var line = effect.label + ": média " + meanLabel(effect.mean) + "/3"
+      + " · " + effect.moderateOrStrong + (effect.moderateOrStrong === 1 ? " dia moderado/forte" : " dias moderados/fortes")
+    if (effect.trend !== null && Math.abs(effect.trend) >= 0.3) {
+      line += " · " + (effect.trend > 0 ? "subiu" : "caiu") + " vs. 4 semanas anteriores"
+    }
+    lines.push(line)
+  }
+  for (var b = 0; b < summary.benefits.length; b++) {
+    var benefit = summary.benefits[b]
+    if (benefit.days > 0) lines.push(benefit.label + ": média " + meanLabel(benefit.mean) + "/3")
+  }
+  for (var l = 0; l < summary.byLab.length; l++) {
+    var lab = summary.byLab[l]
+    if (!lab.sufficient) {
+      lines.push(lab.lab + ": " + lab.days + (lab.days === 1 ? " dia registrado" : " dias registrados")
+        + " — dados insuficientes para comparar (mínimo " + MIN_LAB_DAYS + ").")
+    } else {
+      var top = lab.effects.filter(function (item) { return item.days > 0 })
+        .sort(function (a, b) { return b.mean - a.mean })[0]
+      var focus = lab.benefits.filter(function (item) { return item.id === "focus" })[0]
+      lines.push(lab.lab + " (" + lab.days + " dias): efeito mais alto " + top.label.toLowerCase()
+        + " " + meanLabel(top.mean) + "/3 · foco " + meanLabel(focus.mean) + "/3.")
+    }
+  }
+  lines.push("Registro para conversar com quem prescreve; não é recomendação de trocar de laboratório ou dose.")
+  return lines
+}
+
+function csvCell(value) {
+  var text = value === undefined || value === null ? "" : String(value)
+  return /[",\n;]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
+}
+
+function exportCsv(store, dayStartHour) {
+  var doseByDay = {}
+  for (var i = 0; i < store.doses.length; i++) {
+    doseByDay[dayKey(store.doses[i].at, dayStartHour)] = store.doses[i]
+  }
+  var days = {}
+  for (var doseDay in doseByDay) days[doseDay] = true
+  for (var checkinDay in store.checkins || {}) days[checkinDay] = true
+  var header = ["data", "horario_dose", "laboratorio", "dose_mg", "lote"]
+    .concat(SIDE_EFFECTS.map(function (item) { return item.id }))
+    .concat(BENEFITS.map(function (item) { return item.id }))
+    .concat(["sono_horas", "cafeina", "comeu_antes", "exercicio", "folga", "nota"])
+  var lines = [header.join(";")]
+  Object.keys(days).sort().forEach(function (day) {
+    var dose = doseByDay[day]
+    var checkin = (store.checkins || {})[day] || { effects: {}, benefits: {} }
+    var row = [day, dose ? clockLabel(dose.at) : "", dose ? dose.lab || "" : "",
+      dose && dose.doseMg ? dose.doseMg : "", dose ? dose.batch || "" : ""]
+    SIDE_EFFECTS.forEach(function (item) { row.push(checkin.effects[item.id]) })
+    BENEFITS.forEach(function (item) { row.push(checkin.benefits[item.id]) })
+    row.push(checkin.sleepHours, checkin.caffeine || "",
+      checkin.ateBefore === undefined ? "" : checkin.ateBefore ? "sim" : "não",
+      checkin.exercised === undefined ? "" : checkin.exercised ? "sim" : "não",
+      checkin.dayOff === undefined ? "" : checkin.dayOff ? "sim" : "não",
+      checkin.note || "")
+    lines.push(row.map(csvCell).join(";"))
+  })
+  return lines.join("\n") + "\n"
+}
+
+function exportText(store, now, dayStartHour) {
+  var summary = weeklySummary(store, now, dayStartHour)
+  return "Venvanse — resumo de " + dayLabel(summary.weekStart) + " a " + dayLabel(summary.today) + "\n"
+    + weeklyLines(summary).join("\n") + "\n"
 }
 
 // ---- Labels.

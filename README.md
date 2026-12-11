@@ -50,6 +50,37 @@ Um dia justificado **não quebra a sequência, mas também não soma**, e sai da
 
 ---
 
+## Efeitos colaterais e laboratório
+
+Depois de tomar, o painel ganha a seção **Como foi hoje?**:
+
+- **Laboratório e dose** ficam registrados na tomada. O último laboratório
+  vira padrão dos próximos dias, então marcar continua sendo um clique;
+  você só troca quando abre caixa nova. Lote é opcional, pelo terminal.
+- **Check-in diário** em escala de 0 (nenhum) a 3 (forte): falta de apetite,
+  boca seca, dor de cabeça, ansiedade, irritabilidade, palpitação, suor,
+  tremor, náusea/dor abdominal, dificuldade para dormir e crash no fim
+  do efeito. Foco e disposição também entram, para o resumo não mostrar
+  só o custo. Cafeína, comida antes da dose, exercício e folga ficam como
+  contexto rápido. Dia sem check-in fica sem dado, nunca vira zero.
+- A seção **Semana e laboratório** resume os últimos 7 dias, compara com
+  as 4 semanas anteriores e agrupa por laboratório, sempre mostrando
+  quantos dias sustentam cada média. Abaixo de 7 dias registrados por
+  laboratório, ele diz que os dados são insuficientes em vez de fingir
+  precisão.
+
+Isso é um **registro para conversar com quem prescreve**, não uma
+recomendação de trocar de laboratório ou mudar a dose. Médias de poucos
+dias são instáveis, e sono, cafeína, comida e horário da dose costumam
+explicar mais variação que o fabricante. Sintoma forte ou novo,
+principalmente palpitação, dor no peito ou falta de ar, não espera
+fechar a semana: procure atendimento e avise seu médico.
+
+Com `checkinReminder` ligado, o aviso de fim de efeito convida para o
+check-in. Desligado por padrão.
+
+---
+
 ## Instalação
 
 ```bash
@@ -81,6 +112,7 @@ Fica na entrada do plugin no `~/.config/omarchy/shell.json`:
 | `celebration` | `true` | Comemoração em tela cheia ao marcar a dose |
 | `sound` | `true` | Som na comemoração |
 | `showCountdown` | `true` | Mostra o tempo restante na barra |
+| `checkinReminder` | `false` | Convida para o check-in de efeitos quando o efeito acaba |
 
 ---
 
@@ -98,6 +130,13 @@ omarchy-shell he4rt.venvanse unexcuse 2026-11-01
 omarchy-shell he4rt.venvanse toggle                  # abre ou fecha o painel
 omarchy-shell he4rt.venvanse status                  # texto com o estado atual
 omarchy-shell he4rt.venvanse celebrate               # só a animação, não grava dose
+omarchy-shell he4rt.venvanse setLab EMS              # laboratório da dose de hoje
+omarchy-shell he4rt.venvanse setDoseMg 50            # dose de hoje em mg
+omarchy-shell he4rt.venvanse setBatch L123           # lote da caixa atual
+omarchy-shell he4rt.venvanse checkin anxiety 2       # efeito de hoje, 0 a 3
+omarchy-shell he4rt.venvanse benefit focus 3         # foco de hoje, 0 a 3
+omarchy-shell he4rt.venvanse weekly                  # resumo da semana em texto
+omarchy-shell he4rt.venvanse exportCsv               # CSV com dose, laboratório e check-ins
 ```
 
 Os motivos prontos são `sick`, `pause` e `out`. Qualquer outro texto aparece do jeito que você escreveu.

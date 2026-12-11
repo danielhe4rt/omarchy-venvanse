@@ -202,4 +202,86 @@ assert.equal(D.minutesLabel(one.likelyMinutes), "13:05")
   assert.equal(D.withExcuse(D.emptyStore(), "2026-11-01", "x".repeat(99), now, 4).excused["2026-11-01"].length, 40)
 }
 
+// ---- Laboratório, check-in diário e dashboard semanal.
+
+{
+  const plain = v => JSON.parse(JSON.stringify(v))
+  const now = at(2026, 12, 11, 20, 0)
+
+  // Arquivo antigo migra: dose sem laboratório continua válida.
+  let store = D.parse(JSON.stringify({ version: 1, doses: [{ at: at(2026,12,1,8,0) }] }))
+  assert.equal(store.doses.length, 1)
+  assert.deepEqual(plain(store.checkins), {})
+
+  // Laboratório e dose viram padrão das próximas tomadas.
+  store = D.withDose(store, at(2026,12,2,8,0), 4, { lab: "EMS", doseMg: 50, batch: "L123" })
+  store = D.withDose(store, at(2026,12,3,8,5), 4)
+  assert.equal(store.doses[2].lab, "EMS")
+  assert.equal(store.doses[2].doseMg, 50)
+  assert.equal(store.doses[2].batch, "L123")
+
+  // Ajustar o horário não apaga laboratório/dose.
+  const shifted = D.shiftToday(store, at(2026,12,3,9,0), 4, -15)
+  assert.equal(shifted.doses[2].lab, "EMS")
+
+  // Trocar o laboratório de um dia existente.
+  store = D.withDoseDetails(store, "2026-12-03", { lab: "Takeda" }, 4)
+  assert.equal(store.doses[2].lab, "Takeda")
+  assert.equal(D.withDoseDetails(store, "2026-12-04", { lab: "EMS" }, 4), store, "dia sem dose")
+
+  // Check-in parcial mescla sem apagar o resto; lixo é descartado.
+  store = D.withCheckin(store, "2026-12-03", { effects: { anxiety: 2, bogus: 3 }, benefits: { focus: 3 }, caffeine: "some" }, now)
+  store = D.withCheckin(store, "2026-12-03", { effects: { headache: 1 }, sleepHours: 6.5, ateBefore: true }, now)
+  assert.deepEqual(plain(store.checkins["2026-12-03"].effects), { anxiety: 2, headache: 1 })
+  assert.equal(store.checkins["2026-12-03"].benefits.focus, 3)
+  assert.equal(store.checkins["2026-12-03"].caffeine, "some")
+  assert.equal(D.withCheckin(store, "2026-13-40", { effects: { anxiety: 1 } }, now), store, "data inválida")
+
+  // Ida e volta na versão 2.
+  const round = D.parse(D.serialize(store))
+  assert.equal(round.doses[2].lab, "Takeda")
+  assert.equal(round.checkins["2026-12-03"].effects.anxiety, 2)
+  assert.ok(D.serialize(store).includes('"version": 2'))
+
+  // Semana e laboratório: 7 dias EMS bastam, 1 dia Takeda não.
+  let weekly = D.emptyStore()
+  for (let i = 0; i < 7; i++) {
+    const day = D.shiftKey("2026-12-11", -i)
+    const date = D.keyDate(day)
+    weekly = D.withDose(weekly, at(date.getFullYear(), date.getMonth() + 1, date.getDate(), 8, 0), 4,
+      i === 0 ? { lab: "Takeda", doseMg: 50 } : { lab: "EMS", doseMg: 50 })
+    weekly = D.withCheckin(weekly, day,
+      { effects: { anxiety: i === 0 ? 3 : 1, appetiteLoss: 2 }, benefits: { focus: i === 0 ? 2 : 3 } }, now)
+  }
+  const summary = D.weeklySummary(weekly, now, 4)
+  assert.equal(summary.checkinDays, 7)
+  const anxiety = summary.effects.find(e => e.id === "anxiety")
+  assert.equal(anxiety.days, 7)
+  assert.ok(Math.abs(anxiety.mean - 9 / 7) < 0.001)
+  assert.equal(anxiety.moderateOrStrong, 1)
+  const ems = summary.byLab.find(l => l.lab === "EMS")
+  const takeda = summary.byLab.find(l => l.lab === "Takeda")
+  assert.equal(ems.days, 6)
+  assert.equal(ems.sufficient, false, "6 dias ainda não bastam")
+  assert.equal(takeda.sufficient, false)
+  const lines = D.weeklyLines(summary).join("\n")
+  assert.ok(lines.includes("dados insuficientes"))
+  assert.ok(lines.includes("não é recomendação"))
+
+  // Com 7 dias do mesmo laboratório, a comparação aparece.
+  weekly = D.withDoseDetails(weekly, "2026-12-11", { lab: "EMS" }, 4)
+  const summary2 = D.weeklySummary(weekly, now, 4)
+  assert.equal(summary2.byLab.find(l => l.lab === "EMS").sufficient, true)
+
+  // Exportações.
+  const csv = D.exportCsv(weekly, 4)
+  assert.ok(csv.startsWith("data;horario_dose;laboratorio;dose_mg;lote;"))
+  assert.ok(csv.includes("2026-12-11;08:00;EMS;50;"))
+  assert.ok(D.exportText(weekly, now, 4).includes("resumo de"))
+
+  // Remover check-in.
+  assert.equal(D.withoutCheckin(weekly, "2026-12-11").checkins["2026-12-11"], undefined)
+  assert.equal(D.withoutCheckin(weekly, "2026-01-01"), weekly)
+}
+
 console.log("ok")
