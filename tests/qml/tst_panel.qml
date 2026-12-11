@@ -31,12 +31,20 @@ Rectangle {
     readonly property bool overdue: false
     readonly property color popColor: "#7e9cd8"
     readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused)
+    readonly property var todayCheckin: store.checkins[todayKey] !== undefined ? store.checkins[todayKey] : null
+    readonly property var weekly: Doses.weeklySummary(store, now, dayStartHour)
     property int takes: 0
     function take(m) { takes++; store = Doses.withDose(store, now, dayStartHour) }
     function shift(d) {}
     function undo() {}
     function excuse(day, reason) { store = Doses.withExcuse(store, day, reason, now, dayStartHour) }
     function removeExcuse(day) { store = Doses.withoutExcuse(store, day) }
+    function setDoseDetails(day, details) { store = Doses.withDoseDetails(store, day, details, dayStartHour) }
+    function checkin(day, patch) { store = Doses.withCheckin(store, day, patch, now) }
+    function checkinScore(day, group, id, score) {
+      var patch = {}; patch[group] = {}; patch[group][id] = score
+      checkin(day, patch)
+    }
   }
 
   Loader {
@@ -87,6 +95,7 @@ Rectangle {
       tryCompare(p, "metaLine", "hora de tomar · janela até 13:00")
       compare(p.canTake, true)
       verify(hasText("Hoje não vou tomar:"))
+      verify(hasText("SEMANA E LABORATÓRIO"))
       verify(hasText("Clique em um dia para ver ou justificar."))
       compare(p.stats.streak, 0)
 

@@ -25,6 +25,8 @@ Panel {
   readonly property bool canTake: !takenToday && !excusedToday
   readonly property var effect: host ? host.effect : null
   readonly property var stats: host ? host.stats : Doses.stats([], Date.now(), 4)
+  readonly property var todayCheckin: host ? host.todayCheckin : null
+  readonly property var weekly: host ? host.weekly : Doses.weeklySummary(Doses.emptyStore(), Date.now(), 4)
   readonly property real durationHours: host ? host.durationHours : 10
   readonly property int dayStartHour: host ? host.dayStartHour : 4
   readonly property int windowStart: host ? host.windowStart : 8 * 60
@@ -99,6 +101,14 @@ Panel {
   function undo() { if (host) host.undo() }
   function excuse(day, reason) { if (host) host.excuse(day, reason) }
   function removeExcuse(day) { if (host) host.removeExcuse(day) }
+  function setLab(lab) { if (host) host.setDoseDetails(root.todayKey, { lab: lab }) }
+  function setDoseMg(mg) { if (host) host.setDoseDetails(root.todayKey, { doseMg: mg }) }
+  function checkinScore(group, id, score) { if (host) host.checkinScore(root.todayKey, group, id, score) }
+  function checkinPatch(patch) { if (host) host.checkin(root.todayKey, patch) }
+  function scoreOf(group, id) {
+    return root.todayCheckin && root.todayCheckin[group] && root.todayCheckin[group][id] !== undefined
+      ? root.todayCheckin[group][id] : -1
+  }
 
   KeyboardPanel {
     id: panel
@@ -397,6 +407,222 @@ Panel {
             wrapMode: Text.WordWrap
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
+          }
+
+          // ---- Daily check-in: side effects, benefits, lab.
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: root.takenToday && root.storeValid
+
+            PanelSeparator { foreground: root.foreground }
+
+            PanelSectionHeader {
+              text: "COMO FOI HOJE?"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: "Laboratório de hoje: " + (root.todayDose && root.todayDose.lab ? root.todayDose.lab : "não registrado")
+                + (root.todayDose && root.todayDose.doseMg ? " · " + root.todayDose.doseMg + " mg" : "")
+                + ". Troque só quando abrir caixa nova; o próximo dia herda."
+              color: Util.alpha(root.foreground, 0.7)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: Doses.COMMON_LABS
+
+                Button {
+                  required property var modelData
+                  text: modelData
+                  bordered: true
+                  foreground: root.todayDose && root.todayDose.lab === modelData ? root.accent : root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  onClicked: root.setLab(modelData)
+                }
+              }
+
+              Repeater {
+                model: [30, 50, 70]
+
+                Button {
+                  required property int modelData
+                  text: modelData + " mg"
+                  bordered: true
+                  foreground: root.todayDose && root.todayDose.doseMg === modelData ? root.accent : root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  onClicked: root.setDoseMg(modelData)
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: "Efeitos de hoje, de 0 (nenhum) a 3 (forte). Sem marcar fica sem dado, não vira zero."
+              color: Util.alpha(root.foreground, 0.6)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: Doses.SIDE_EFFECTS
+
+              Row {
+                required property var modelData
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  textFormat: Text.PlainText
+                  width: parent.width - Style.space(150)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: modelData.label
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Repeater {
+                  model: [0, 1, 2, 3]
+
+                  Button {
+                    required property int modelData
+                    text: String(modelData)
+                    bordered: true
+                    foreground: root.scoreOf("effects", parent.modelData.id) === modelData ? root.accent : root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    onClicked: root.checkinScore("effects", parent.modelData.id, modelData)
+                  }
+                }
+              }
+            }
+
+            Repeater {
+              model: Doses.BENEFITS
+
+              Row {
+                required property var modelData
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  textFormat: Text.PlainText
+                  width: parent.width - Style.space(150)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: modelData.label
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Repeater {
+                  model: [0, 1, 2, 3]
+
+                  Button {
+                    required property int modelData
+                    text: String(modelData)
+                    bordered: true
+                    foreground: root.scoreOf("benefits", parent.modelData.id) === modelData ? root.accent : root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    onClicked: root.checkinScore("benefits", parent.modelData.id, modelData)
+                  }
+                }
+              }
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                text: "Cafeína: " + (!root.todayCheckin || !root.todayCheckin.caffeine ? "–"
+                  : root.todayCheckin.caffeine === "none" ? "nenhuma"
+                  : root.todayCheckin.caffeine === "some" ? "pouca" : "muita")
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onClicked: {
+                  var current = root.todayCheckin ? root.todayCheckin.caffeine : ""
+                  root.checkinPatch({ caffeine: current === "none" ? "some" : current === "some" ? "much" : "none" })
+                }
+              }
+
+              Button {
+                text: "Comeu antes: " + (!root.todayCheckin || root.todayCheckin.ateBefore === undefined ? "–" : root.todayCheckin.ateBefore ? "sim" : "não")
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onClicked: root.checkinPatch({ ateBefore: !(root.todayCheckin && root.todayCheckin.ateBefore === true) })
+              }
+
+              Button {
+                text: "Exercício: " + (!root.todayCheckin || root.todayCheckin.exercised === undefined ? "–" : root.todayCheckin.exercised ? "sim" : "não")
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onClicked: root.checkinPatch({ exercised: !(root.todayCheckin && root.todayCheckin.exercised === true) })
+              }
+
+              Button {
+                text: "Folga: " + (!root.todayCheckin || root.todayCheckin.dayOff === undefined ? "–" : root.todayCheckin.dayOff ? "sim" : "não")
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onClicked: root.checkinPatch({ dayOff: !(root.todayCheckin && root.todayCheckin.dayOff === true) })
+              }
+            }
+          }
+
+          // ---- Weekly dashboard.
+
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            visible: root.storeValid
+
+            PanelSeparator { foreground: root.foreground }
+
+            PanelSectionHeader {
+              text: "SEMANA E LABORATÓRIO"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              model: Doses.weeklyLines(root.weekly)
+
+              Text {
+                required property var modelData
+                textFormat: Text.PlainText
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: modelData
+                color: Util.alpha(root.foreground, 0.75)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
           }
 
           // ---- Most likely time.

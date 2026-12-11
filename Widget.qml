@@ -24,6 +24,7 @@ BarWidget {
   readonly property bool celebrationEnabled: setting("celebration", true) === true
   readonly property bool soundEnabled: setting("sound", true) === true
   readonly property bool showCountdown: setting("showCountdown", true) === true
+  readonly property bool checkinReminder: setting("checkinReminder", false) === true
 
   readonly property string pillGlyph: String.fromCodePoint(0xF0402)
   readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/he4rt-venvanse"
@@ -56,6 +57,8 @@ BarWidget {
   readonly property string todayExcuse: !takenToday && store.excused[todayKey] !== undefined ? store.excused[todayKey] : ""
   readonly property bool excusedToday: todayExcuse !== ""
   readonly property var stats: Doses.stats(store.doses, now, dayStartHour, windowStart, windowEnd, store.excused)
+  readonly property var todayCheckin: store.checkins && store.checkins[todayKey] !== undefined ? store.checkins[todayKey] : null
+  readonly property var weekly: Doses.weeklySummary(store, now, dayStartHour)
   readonly property string windowPhase: Doses.windowPhase(now, windowStart, windowEnd, dayStartHour)
   readonly property int minutesToWindowEnd: Doses.minutesUntil(now, windowEnd, dayStartHour)
   readonly property string windowLabel: Doses.minutesLabel(windowStart) + "–" + Doses.minutesLabel(windowEnd)
@@ -150,6 +153,27 @@ BarWidget {
     save(Doses.withoutExcuse(root.store, day))
   }
 
+  function setDoseDetails(day, details) {
+    var next = Doses.withDoseDetails(root.store, day, details, root.dayStartHour)
+    if (next === root.store) return false
+    save(next)
+    return true
+  }
+
+  function checkin(day, patch) {
+    var next = Doses.withCheckin(root.store, day, patch, Date.now())
+    if (next === root.store) return false
+    save(next)
+    return true
+  }
+
+  function checkinScore(day, group, id, score) {
+    var patch = {}
+    patch[group] = {}
+    patch[group][id] = score
+    return checkin(day, patch)
+  }
+
   function celebrate() {
     var celebrationAllowed = root.celebrationEnabled && Style.duration(100) > 0
     if (!celebrationAllowed) {
@@ -231,8 +255,14 @@ BarWidget {
     var effectJustEnded = root.notifyEffectEnd && root.effect !== null && root.effect.phase === "over"
       && root.now - root.effect.endsAt < 2 * Doses.HOUR && root.store.endNotifiedOn !== today
     if (effectJustEnded) {
-      save(Doses.withStoreFields(root.store, { endNotifiedOn: today }))
-      notify("low", "Efeito do Venvanse acabou", "Tomado às " + Doses.clockLabel(root.todayDose.at) + ". Hora de desacelerar.", false)
+      var inviteCheckin = root.checkinReminder && root.todayCheckin === null
+      save(Doses.withStoreFields(root.store, {
+        endNotifiedOn: today,
+        checkinNotifiedOn: inviteCheckin ? today : root.store.checkinNotifiedOn
+      }))
+      notify("low", "Efeito do Venvanse acabou",
+        "Tomado às " + Doses.clockLabel(root.todayDose.at) + ". Hora de desacelerar."
+        + (inviteCheckin ? " Como foi hoje? Abra o painel para o check-in rápido." : ""), false)
     }
   }
 
@@ -306,6 +336,17 @@ BarWidget {
     function excuse(reason: string): string { return root.excuse(root.todayKey, reason) ? "ok" : "hoje já tem dose ou o motivo está vazio" }
     function excuseDay(day: string, reason: string): string { return root.excuse(day, reason) ? "ok" : "dia inválido, no futuro ou com dose, ou motivo vazio" }
     function unexcuse(day: string): void { root.removeExcuse(day) }
+    function setLab(lab: string): string { return root.setDoseDetails(root.todayKey, { lab: lab }) ? "ok" : "sem dose hoje" }
+    function setDoseMg(mg: string): string { return root.setDoseDetails(root.todayKey, { doseMg: Number(mg) }) ? "ok" : "sem dose hoje" }
+    function setBatch(batch: string): string { return root.setDoseDetails(root.todayKey, { batch: batch }) ? "ok" : "sem dose hoje" }
+    function checkin(effect: string, score: string): string {
+      return root.checkinScore(root.todayKey, "effects", effect, Number(score)) ? "ok" : "efeito ou nota inválidos"
+    }
+    function benefit(name: string, score: string): string {
+      return root.checkinScore(root.todayKey, "benefits", name, Number(score)) ? "ok" : "benefício ou nota inválidos"
+    }
+    function weekly(): string { return Doses.exportText(root.store, Date.now(), root.dayStartHour) }
+    function exportCsv(): string { return Doses.exportCsv(root.store, root.dayStartHour) }
     function celebrate(): void { root.celebrate() }
     function status(): string { return root.tooltip }
   }
